@@ -1,9 +1,9 @@
 insert into public.campuses (id, name, city)
-values ('10000000-0000-4000-8000-000000000001', 'Northstar University', 'Delhi')
+values ('10000000-0000-4000-8000-000000000001', 'Bennett University', 'Greater Noida')
 on conflict (id) do nothing;
 
 insert into public.hostels (id, campus_id, name)
-values ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', 'Block C')
+values ('20000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', 'D Block')
 on conflict (id) do nothing;
 
 insert into public.restaurants (id, campus_id, name, description, cuisine, image_url, rating, average_delivery_minutes, is_open)

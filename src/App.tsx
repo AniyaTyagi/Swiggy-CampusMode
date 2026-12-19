@@ -1,22 +1,25 @@
 import { useEffect, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { User } from '@supabase/supabase-js'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import {
-  ArrowRight, ArrowUpDown, Bell, Bot, ChevronDown, CircleUserRound,
+  ArrowRight, ArrowUpDown, Bell, Bot, ChevronDown, CircleUserRound, ClipboardList,
   Clock3, Coffee, CreditCard, Heart, Home, IndianRupee, MapPin,
   Menu, Plus, Search, Settings, SlidersHorizontal, Tag,
   ShoppingBag, Sparkles, Users, UtensilsCrossed, WalletCards,
   X, Check, ChevronRight, Leaf, Star,
 } from 'lucide-react'
 import './App.css'
-import { demoFoods, fetchCatalog, fetchRemoteCart, placeOrder, recommendFoods, syncRemoteCart, type Food } from './lib/catalog'
+import { demoFoods, fetchCatalog, fetchRemoteCart, fetchRestaurantCuisines, fetchRestaurantDiscovery, placeOrder, recommendFoods, RESTAURANT_PAGE_SIZE, syncRemoteCart, type Food, type FoodCustomization, type RestaurantDiscoveryFilters, type RestaurantDiscoveryRestaurant } from './lib/catalog'
+import { calculateCartSubtotal, getFoodUnitPrice } from './lib/cart'
 import { configError, isSupabaseConfigured, supabase } from './lib/supabase'
 
-type View = 'home' | 'restaurant' | 'budgeter' | 'wallet' | 'hostel' | 'drops' | 'mess' | 'cart' | 'tracking' | 'orders' | 'profile' | 'auth'
+type View = 'home' | 'restaurant' | 'budgeter' | 'wallet' | 'hostel' | 'drops' | 'mess' | 'cart' | 'tracking' | 'orders' | 'profile' | 'notifications' | 'auth'
+type NotificationRow = { id: string; title: string; body: string; read_at: string | null; created_at: string }
+type PastOrderLine = { menu_item_id: string | null; quantity: number; customizations: unknown }
 const appStartedAt = new Date()
 
 const navItems: { id: View; label: string; icon: typeof Home }[] = [
@@ -34,7 +37,7 @@ function App() {
   const location = useLocation()
   const segments = location.pathname.split('/').filter(Boolean)
   const routeView = (segments[0] || 'home') as View
-  const view: View = segments[0] === 'restaurants' ? 'restaurant' : ['home','budgeter','wallet','hostel','drops','mess','cart','tracking','orders','profile','auth'].includes(routeView) ? routeView : 'home'
+  const view: View = segments[0] === 'restaurants' ? 'restaurant' : ['home','budgeter','wallet','hostel','drops','mess','cart','tracking','orders','profile','notifications','auth'].includes(routeView) ? routeView : 'home'
   const restaurantId = view === 'restaurant' ? segments[1] : undefined
   const [cart, setCart] = useState<Food[]>(() => {
     try { return JSON.parse(localStorage.getItem('kuchkhaaye.cart') ?? '[]') as Food[] }
@@ -46,23 +49,85 @@ function App() {
   const [user, setUser] = useState<User | null>(null)
   const [remoteCartOwnerId, setRemoteCartOwnerId] = useState<string | null>(null)
   const [lastOrderId, setLastOrderId] = useState<string | null>(() => localStorage.getItem('kuchkhaaye.lastOrderId'))
-  const catalogQuery = useQuery({ queryKey: ['catalog'], queryFn: fetchCatalog, staleTime: 60_000, initialData: isSupabaseConfigured ? undefined : demoFoods })
-  const foods = catalogQuery.data ?? []
+  const catalogNeeded = ['restaurant', 'budgeter', 'hostel', 'mess', 'orders'].includes(view)
+  const catalogQuery = useQuery({ queryKey: ['catalog'], queryFn: fetchCatalog, staleTime: 60_000, enabled: catalogNeeded, initialData: isSupabaseConfigured ? undefined : demoFoods })
+  const foods = catalogQuery.data ?? (isSupabaseConfigured ? [] : demoFoods)
   const userId = user?.id
   const remoteCartReady = !isSupabaseConfigured || Boolean(userId && remoteCartOwnerId === userId)
+  const notificationsQuery = useQuery({
+    queryKey: ['notifications', userId],
+    enabled: Boolean(userId && supabase),
+    queryFn: async () => {
+      if (!userId || !supabase) return []
+      const { data, error } = await supabase.from('notifications')
+        .select('id,title,body,read_at,created_at')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(50)
+      if (error) throw new Error(`Could not load notifications: ${error.message}`)
+      return (data ?? []) as NotificationRow[]
+    },
+  })
+  const deliveryLocationQuery = useQuery({
+    queryKey: ['delivery-location', userId],
+    enabled: Boolean(userId && supabase),
+    staleTime: 5 * 60_000,
+    queryFn: async () => {
+      if (!userId || !supabase) return null
+      const { data, error } = await supabase.from('profiles')
+        .select('room,campus:campuses(name),hostel:hostels(name)')
+        .eq('id', userId)
+        .single()
+      if (error) throw new Error(`Could not load your campus location: ${error.message}`)
+      return {
+        room: data.room,
+        campus: data.campus[0] ?? null,
+        hostel: data.hostel[0] ?? null,
+      }
+    },
+  })
+  const unreadNotificationCount = (notificationsQuery.data ?? []).filter((item) => !item.read_at).length
+  const deliveryLocation = !isSupabaseConfigured
+    ? 'Bennett University · D Block'
+    : deliveryLocationQuery.data
+      ? [deliveryLocationQuery.data.campus?.name ?? 'Choose campus', deliveryLocationQuery.data.hostel?.name, deliveryLocationQuery.data.room].filter(Boolean).join(' · ')
+      : deliveryLocationQuery.isLoading
+        ? 'Loading your campus…'
+        : user ? 'Set your campus and hostel' : 'Sign in to choose your campus'
 
   useEffect(() => {
     if (!supabase) return
     const channel = supabase.channel('restaurant-catalog-updates')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'restaurants' }, () => {
         void queryClient.invalidateQueries({ queryKey: ['catalog'] })
+        void queryClient.invalidateQueries({ queryKey: ['restaurant-discovery'] })
+        void queryClient.invalidateQueries({ queryKey: ['discovery-cuisines'] })
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, () => {
+        void queryClient.invalidateQueries({ queryKey: ['catalog'] })
+        void queryClient.invalidateQueries({ queryKey: ['restaurant-discovery'] })
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_categories' }, () => {
+        void queryClient.invalidateQueries({ queryKey: ['restaurant-discovery'] })
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'item_customizations' }, () => {
         void queryClient.invalidateQueries({ queryKey: ['catalog'] })
       })
       .subscribe()
     return () => { void supabase?.removeChannel(channel) }
   }, [queryClient])
+
+  useEffect(() => {
+    if (!supabase || !userId) return
+    const channel = supabase.channel(`notifications-${userId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` }, () => {
+        void queryClient.invalidateQueries({ queryKey: ['notifications', userId] })
+      })
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR') setToast('Live notification updates are unavailable.')
+      })
+    return () => { void supabase?.removeChannel(channel) }
+  }, [queryClient, userId])
 
   useEffect(() => {
     localStorage.setItem('kuchkhaaye.cart', JSON.stringify(cart))
@@ -116,12 +181,57 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
-  const addToCart = (food: Food) => {
-    setCart((items) => [...items, food])
-    setToast(`${food.name} added to cart`)
+  const markNotificationsRead = async (id?: string) => {
+    if (!supabase || !userId) return
+    let update = supabase.from('notifications').update({ read_at: new Date().toISOString() })
+      .eq('user_id', userId)
+      .is('read_at', null)
+    if (id) update = update.eq('id', id)
+    const { error } = await update
+    if (error) {
+      setToast(`Could not update notification: ${error.message}`)
+      return
+    }
+    await queryClient.invalidateQueries({ queryKey: ['notifications', userId] })
   }
 
-  const cartTotal = cart.reduce((sum, item) => sum + item.price, 0)
+  const addToCart = (food: Food, selectedCustomizations: FoodCustomization[] = []) => {
+    const selectedIds = new Set([
+      ...selectedCustomizations.map((item) => item.id),
+      ...(food.customizations ?? []).filter((item) => item.required).map((item) => item.id),
+    ])
+    const selected = (food.customizations ?? []).filter((item) => selectedIds.has(item.id))
+    setCart((items) => [...items, { ...food, selectedCustomizations: selected }])
+    const addOnTotal = selected.reduce((sum, item) => sum + item.additionalPrice, 0)
+    setToast(`${food.name}${addOnTotal ? ` with add-ons (+₹${addOnTotal})` : ''} added to cart`)
+  }
+
+  const reorderItems = (lines: PastOrderLine[]) => {
+    let skippedUnavailable = false
+    const restored = lines.flatMap((line) => {
+      const food = foods.find((item) => item.id === line.menu_item_id)
+      if (!food?.available) {
+        skippedUnavailable = true
+        return []
+      }
+      const selectedIds = getCustomizationIds(line.customizations)
+      const selectedCustomizations = (food.customizations ?? []).filter((item) => selectedIds.includes(item.id) || item.required)
+      return Array.from({ length: line.quantity }, () => ({ ...food, selectedCustomizations }))
+    })
+    if (restored.length === 0) {
+      setToast('Those menu items are no longer available to reorder.')
+      return
+    }
+    if (cart.some((item) => item.restaurant !== restored[0].restaurant)) {
+      setToast('Clear your current cart before reordering from a different restaurant.')
+      return
+    }
+    setCart((items) => [...items, ...restored])
+    setToast(skippedUnavailable ? 'Available items added; unavailable items were skipped.' : 'Previous order added to your cart.')
+    navigate('cart')
+  }
+
+  const cartTotal = calculateCartSubtotal(cart)
 
   return (
     <div className="app-shell">
@@ -149,6 +259,7 @@ function App() {
       {mobileMenu && (
         <div className="mobile-drawer" role="dialog" aria-modal="true" aria-label="Navigation">
           <div className="drawer-head"><strong>Campus Mode</strong><button onClick={() => setMobileMenu(false)} aria-label="Close menu"><X /></button></div>
+          <button onClick={() => navigate('orders')}><ClipboardList size={20} />Orders</button>
           {navItems.map((item) => (
             <button key={item.id} onClick={() => navigate(item.id)}><item.icon size={20} />{item.label}</button>
           ))}
@@ -158,12 +269,25 @@ function App() {
       <main className="main">
         <header className="topbar">
           <button className="mobile-menu" onClick={() => setMobileMenu(true)} aria-label="Open menu"><Menu /></button>
-          <button className="location" onClick={() => setToast('Campus: Northstar University · fictional demo data')}>
-            <div className="location-icon"><MapPin size={17} /></div>
-            <div><span>Delivering to</span><strong>Northstar University · Block C <ChevronDown size={14} /></strong></div>
-          </button>
+          {isSupabaseConfigured
+            ? <button className="location" aria-label="Change delivery campus or hostel" onClick={() => navigate(user ? 'profile' : 'auth')}>
+              <div className="location-icon"><MapPin size={17} /></div>
+              <div><span>Delivering to</span><strong>{deliveryLocation} <ChevronDown size={14} /></strong></div>
+            </button>
+            : <div className="location" aria-label="Fictional demo delivery campus">
+              <div className="location-icon"><MapPin size={17} /></div>
+              <div><span>Delivering to</span><strong>{deliveryLocation}</strong></div>
+            </div>}
           <div className="top-actions">
-            <button className="icon-button" aria-label="Notifications" onClick={() => setToast('Notification center is not configured in this release.')}><Bell size={20} /></button>
+            <button className="top-quick-link" onClick={() => {
+              if (view !== 'home') navigate('home')
+              window.setTimeout(() => document.getElementById('discovery-search-input')?.focus(), 0)
+            }}><Search size={16} /><span>Search</span></button>
+            <button className="top-quick-link" onClick={() => navigate('orders')}><ClipboardList size={16} /><span>Orders</span></button>
+            <button className="top-quick-link campus-mode-link" onClick={() => navigate('budgeter')}><Sparkles size={16} /><span>Campus Mode</span></button>
+            <button className="icon-button notification-button" aria-label={`Notifications${unreadNotificationCount ? `, ${unreadNotificationCount} unread` : ''}`} onClick={() => navigate('notifications')}>
+              <Bell size={20} />{unreadNotificationCount > 0 && <span className="notification-count">{unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}</span>}
+            </button>
             <button className="cart-button" aria-label={`Open cart${cart.length ? `, ${cart.length} items` : ''}`} onClick={() => navigate('cart')}><ShoppingBag size={19} /><span>Cart</span>{cart.length > 0 && <b>{cart.length}</b>}</button>
             {user
               ? <button className="avatar" onClick={() => navigate('profile')} aria-label="Open profile">{(user.user_metadata.full_name as string | undefined)?.slice(0, 2).toUpperCase() || 'KK'}</button>
@@ -174,8 +298,9 @@ function App() {
         <div className="content">
           {configError && <div className="backend-alert" role="alert">Configuration error: {configError}</div>}
           {!isSupabaseConfigured && !configError && <div className="demo-banner">Local demo mode · sample menus and checkout are simulated; no live restaurant, payment, or tracking integrations are connected.</div>}
-          {catalogQuery.isError && <div className="backend-alert" role="alert">{catalogQuery.error.message} Check the Supabase migrations and network configuration.</div>}
-          {view === 'home' && <HomeView navigate={navigate} budget={budget} foods={foods} loading={catalogQuery.isLoading} catalogError={catalogQuery.isError ? catalogQuery.error.message : ''} retryCatalog={() => catalogQuery.refetch()} openRestaurant={(id) => routerNavigate(`/restaurants/${encodeURIComponent(id)}`)} onApplyOffer={() => {
+          {catalogNeeded && catalogQuery.isError && <div className="backend-alert" role="alert">{catalogQuery.error.message} Check the Supabase migrations and network configuration.</div>}
+          {deliveryLocationQuery.isError && <div className="backend-alert" role="alert">{deliveryLocationQuery.error.message}</div>}
+          {view === 'home' && <HomeView navigate={navigate} budget={budget} foods={foods} deliveryLocation={deliveryLocation} openRestaurant={(id) => routerNavigate(`/restaurants/${encodeURIComponent(id)}`)} onApplyOffer={() => {
             localStorage.setItem('kuchkhaaye.pendingCoupon', 'CAMPUS10')
             if (cart.length) navigate('cart')
             else {
@@ -201,17 +326,26 @@ function App() {
             localStorage.setItem('kuchkhaaye.lastOrderId', id)
           }} />}
           {view === 'tracking' && <TrackingView navigate={navigate} orderId={lastOrderId} />}
-          {view === 'orders' && <OrderHistoryView navigate={navigate} user={user} onSelect={(id) => {
+          {view === 'orders' && <OrderHistoryView navigate={navigate} user={user} onReorder={reorderItems} onSelect={(id) => {
             setLastOrderId(id)
             localStorage.setItem('kuchkhaaye.lastOrderId', id)
             navigate('tracking')
           }} />}
-          {view === 'profile' && <ProfileView user={user} navigate={navigate} signOut={async () => {
+          {view === 'profile' && <ProfileView user={user} navigate={navigate} onLocationUpdated={() => queryClient.invalidateQueries({ queryKey: ['delivery-location', userId] })} signOut={async () => {
             if (!supabase) return
             const { error } = await supabase.auth.signOut()
             if (error) setToast(`Sign out failed: ${error.message}`)
             else navigate('home')
           }} />}
+          {view === 'notifications' && <NotificationsView
+            user={user}
+            notifications={notificationsQuery.data ?? []}
+            loading={notificationsQuery.isLoading}
+            error={notificationsQuery.isError ? notificationsQuery.error.message : ''}
+            navigate={navigate}
+            onMarkRead={(id) => void markNotificationsRead(id)}
+            onMarkAllRead={() => void markNotificationsRead()}
+          />}
           {view === 'auth' && <AuthView onSuccess={() => navigate('profile')} />}
         </div>
       </main>
@@ -232,6 +366,24 @@ function PageHeading({ eyebrow, title, action }: { eyebrow?: string; title: stri
   return <div className="page-heading"><div>{eyebrow && <span className="eyebrow">{eyebrow}</span>}<h1>{title}</h1></div>{action}</div>
 }
 
+function getCustomizationIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item): string[] => (
+    typeof item === 'object' && item !== null && 'id' in item && typeof item.id === 'string'
+      ? [item.id]
+      : []
+  ))
+}
+
+function getCustomizationNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item): string[] => (
+    typeof item === 'object' && item !== null && 'name' in item && typeof item.name === 'string'
+      ? [item.name]
+      : []
+  ))
+}
+
 type RestaurantSummary = {
   id: string
   name: string
@@ -248,6 +400,8 @@ type RestaurantSummary = {
   maxPrice: number
   isPureVeg: boolean
   hasCampusDeal: boolean
+  hasOffer: boolean
+  matchingDishes: { id: string; name: string; price: number; restaurant: string; cuisine: string }[]
 }
 
 function getRestaurantSummaries(foods: Food[]): RestaurantSummary[] {
@@ -274,8 +428,20 @@ function getRestaurantSummaries(foods: Food[]): RestaurantSummary[] {
       maxPrice: Math.max(...items.map((food) => food.price)),
       isPureVeg: items.every((food) => food.veg),
       hasCampusDeal: items.some((food) => food.tags.includes('campus-deal')),
+      hasOffer: items.some((food) => food.price >= 149),
+      matchingDishes: items.slice(0, 3).map((food) => ({
+        id: food.id,
+        name: food.name,
+        price: food.price,
+        restaurant: food.restaurant,
+        cuisine: food.cuisine,
+      })),
     }
   })
+}
+
+function mapDiscoveryRestaurant(restaurant: RestaurantDiscoveryRestaurant): RestaurantSummary {
+  return { ...restaurant, foods: [] }
 }
 
 function RestaurantCard({ restaurant, openRestaurant }: { restaurant: RestaurantSummary; openRestaurant: (id: string) => void }) {
@@ -290,7 +456,7 @@ function RestaurantCard({ restaurant, openRestaurant }: { restaurant: Restaurant
         <div className="restaurant-name-row"><h3>{restaurant.name}</h3><span className="restaurant-rating"><Star size={13} fill="currentColor" />{restaurant.rating.toFixed(1)}</span></div>
         <div className="restaurant-delivery-row"><strong><Clock3 size={14} />{restaurant.time}–{restaurant.time + 5} min</strong><span>₹{restaurant.minPrice} for one</span></div>
         <p>{restaurant.cuisine}</p>
-        <div className="restaurant-card-offer"><Tag size={13} />10% off with CAMPUS10 <span>• Min. order ₹149</span></div>
+        {restaurant.hasOffer && <div className="restaurant-card-offer"><Tag size={13} />10% off with CAMPUS10 <span>• Min. order ₹149</span></div>}
         <div className={`restaurant-open-state ${restaurant.isOpen ? 'is-open' : 'is-closed'}`}><span />{restaurant.isOpen ? 'Open now' : 'Currently closed'}{restaurant.isFictional && <small>Fictional campus partner</small>}</div>
       </div>
     </button>
@@ -305,7 +471,7 @@ function RestaurantStrip({ title, subtitle, items, openRestaurant }: { title: st
   </section>
 }
 
-function HomeView({ navigate, budget, foods, loading, catalogError, retryCatalog, openRestaurant, onApplyOffer }: { navigate: (v: View) => void; budget: number; foods: Food[]; loading: boolean; catalogError: string; retryCatalog: () => void; openRestaurant: (id: string) => void; onApplyOffer: () => void }) {
+function HomeView({ navigate, budget, foods, deliveryLocation, openRestaurant, onApplyOffer }: { navigate: (v: View) => void; budget: number; foods: Food[]; deliveryLocation: string; openRestaurant: (id: string) => void; onApplyOffer: () => void }) {
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchHistory, setSearchHistory] = useState<string[]>(() => {
@@ -313,7 +479,7 @@ function HomeView({ navigate, budget, foods, loading, catalogError, retryCatalog
     catch { return [] }
   })
   const [cuisine, setCuisine] = useState('All')
-  const [sortBy, setSortBy] = useState('relevance')
+  const [sortBy, setSortBy] = useState<RestaurantDiscoveryFilters['sortBy']>('relevance')
   const [minimumRating, setMinimumRating] = useState(0)
   const [maximumTime, setMaximumTime] = useState(0)
   const [priceRange, setPriceRange] = useState('any')
@@ -321,25 +487,78 @@ function HomeView({ navigate, budget, foods, loading, catalogError, retryCatalog
   const [offersOnly, setOffersOnly] = useState(false)
   const [campusDealsOnly, setCampusDealsOnly] = useState(false)
   const [visibleCount, setVisibleCount] = useState(8)
-  const restaurants = getRestaurantSummaries(foods)
   const searchTerm = search.trim().toLowerCase()
-  const visibleRestaurants = restaurants.filter((restaurant) => {
-    const matchesSearch = !searchTerm || `${restaurant.name} ${restaurant.cuisine} ${restaurant.description} ${restaurant.foods.map((food) => `${food.name} ${food.category ?? ''} ${food.tags.join(' ')}`).join(' ')}`.toLowerCase().includes(searchTerm)
+  const [debouncedSearch, setDebouncedSearch] = useState(searchTerm)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(searchTerm), 250)
+    return () => window.clearTimeout(timer)
+  }, [searchTerm])
+  const discoveryFilters: RestaurantDiscoveryFilters = {
+    search: debouncedSearch,
+    cuisine: cuisine === 'All' ? null : cuisine,
+    minRating: minimumRating,
+    maxDeliveryMinutes: maximumTime || null,
+    maxPrice: priceRange === 'under149' ? 149 : priceRange === 'under199' ? 199 : null,
+    vegetarianOnly,
+    offersOnly,
+    campusDealsOnly,
+    sortBy,
+  }
+  const discoveryQuery = useInfiniteQuery({
+    queryKey: ['restaurant-discovery', discoveryFilters],
+    queryFn: ({ pageParam }) => fetchRestaurantDiscovery(discoveryFilters, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) => (
+      lastPage.page * RESTAURANT_PAGE_SIZE + lastPage.items.length < lastPage.totalCount
+        ? lastPage.page + 1
+        : undefined
+    ),
+    enabled: isSupabaseConfigured,
+    staleTime: 60_000,
+  })
+  const cuisinesQuery = useQuery({
+    queryKey: ['discovery-cuisines'],
+    queryFn: fetchRestaurantCuisines,
+    enabled: isSupabaseConfigured,
+    staleTime: 5 * 60_000,
+  })
+  const remotePages = discoveryQuery.data?.pages ?? []
+  const restaurants: RestaurantSummary[] = isSupabaseConfigured
+    ? remotePages.flatMap((page) => page.items.map(mapDiscoveryRestaurant))
+    : getRestaurantSummaries(foods)
+  const totalRestaurants = isSupabaseConfigured ? remotePages[0]?.totalCount ?? 0 : restaurants.length
+  const loading = isSupabaseConfigured ? discoveryQuery.isLoading : false
+  const catalogError = discoveryQuery.error instanceof Error ? discoveryQuery.error.message : ''
+  const cuisineError = cuisinesQuery.error instanceof Error ? cuisinesQuery.error.message : ''
+  const retryCatalog = () => { void discoveryQuery.refetch() }
+  const localVisibleRestaurants = restaurants.filter((restaurant) => {
+    const matchesSearch = !searchTerm || `${restaurant.name} ${restaurant.cuisine} ${restaurant.description} ${restaurant.foods.map((food) => `${food.name} ${food.category ?? ''} ${food.tags.join(' ')}`).join(' ')} ${restaurant.matchingDishes.map((food) => food.name).join(' ')}`.toLowerCase().includes(searchTerm)
     const matchesCuisine = cuisine === 'All' || restaurant.cuisine === cuisine
     const matchesRating = restaurant.rating >= minimumRating
     const matchesTime = !maximumTime || restaurant.time <= maximumTime
     const matchesPrice = priceRange === 'any' || (priceRange === 'under149' ? restaurant.minPrice <= 149 : restaurant.minPrice <= 199)
     const matchesVeg = !vegetarianOnly || restaurant.isPureVeg
-    const matchesOffers = !offersOnly || restaurant.foods.some((food) => food.price >= 149)
+    const matchesOffers = !offersOnly || restaurant.hasOffer
     const matchesCampusDeal = !campusDealsOnly || restaurant.hasCampusDeal
     return matchesSearch && matchesCuisine && matchesRating && matchesTime && matchesPrice && matchesVeg && matchesOffers && matchesCampusDeal
   }).sort((a, b) => {
     if (sortBy === 'rating') return b.rating - a.rating
     if (sortBy === 'delivery') return a.time - b.time
-    if (sortBy === 'price') return a.minPrice - b.minPrice
+    if (sortBy === 'price_low') return a.minPrice - b.minPrice
+    if (sortBy === 'price_high') return b.minPrice - a.minPrice
     return Number(b.isOpen) - Number(a.isOpen) || b.rating - a.rating
   })
-  const suggestions = searchTerm ? foods.filter((food) => `${food.name} ${food.restaurant} ${food.cuisine} ${food.category ?? ''}`.toLowerCase().includes(searchTerm)).slice(0, 5) : []
+  const visibleRestaurants = isSupabaseConfigured ? restaurants : localVisibleRestaurants
+  const foodSuggestions = searchTerm
+    ? isSupabaseConfigured
+      ? restaurants.flatMap((restaurant) => restaurant.matchingDishes)
+        .filter((food) => `${food.name} ${food.restaurant} ${food.cuisine}`.toLowerCase().includes(searchTerm))
+        .slice(0, 5)
+      : foods.filter((food) => `${food.name} ${food.restaurant} ${food.cuisine} ${food.category ?? ''}`.toLowerCase().includes(searchTerm)).slice(0, 5)
+    : []
+  const restaurantSuggestions = searchTerm
+    ? restaurants.filter((restaurant) => `${restaurant.name} ${restaurant.cuisine} ${restaurant.description}`.toLowerCase().includes(searchTerm)).slice(0, 3)
+    : []
   const applySearch = (value: string) => {
     const normalized = value.trim()
     if (normalized) {
@@ -352,16 +571,26 @@ function HomeView({ navigate, budget, foods, loading, catalogError, retryCatalog
     setVisibleCount(8)
     setSearchOpen(false)
   }
-  const categories = [
-    { name: 'North Indian', icon: '🍛' },
-    { name: 'Street Food', icon: '🍜' },
-    { name: 'Maharashtrian', icon: '🥘' },
-    { name: 'Continental', icon: '🥗' },
-  ]
+  const cuisineIcons: Record<string, string> = {
+    'North Indian': '🍛',
+    'Street Food': '🍜',
+    Maharashtrian: '🥘',
+    Continental: '🥗',
+    'South Indian': '🥞',
+    Italian: '🍝',
+    Chinese: '🥡',
+    Desserts: '🍰',
+  }
+  const cuisineNames = isSupabaseConfigured
+    ? cuisinesQuery.data ?? [...new Set(restaurants.map((restaurant) => restaurant.cuisine))]
+    : [...new Set(restaurants.map((restaurant) => restaurant.cuisine))]
+  const categories = cuisineNames
+    .map((name) => ({ name, icon: cuisineIcons[name] ?? '🍽️' }))
   const topRated = [...restaurants].sort((a, b) => b.rating - a.rating)
   const fastDelivery = [...restaurants].filter((restaurant) => restaurant.time <= 24).sort((a, b) => a.time - b.time)
   const budgetMeals = [...restaurants].filter((restaurant) => restaurant.minPrice <= 149).sort((a, b) => a.minPrice - b.minPrice)
-  const recommended = [...restaurants].filter((restaurant) => restaurant.isOpen && restaurant.minPrice <= budget).sort((a, b) => b.rating - a.rating)
+  const studentPriceLimit = Math.min(budget, 250)
+  const recommended = [...restaurants].filter((restaurant) => restaurant.isOpen && restaurant.minPrice <= studentPriceLimit).sort((a, b) => b.rating - a.rating)
   const hasActiveFilters = Boolean(searchTerm || cuisine !== 'All' || sortBy !== 'relevance' || minimumRating || maximumTime || priceRange !== 'any' || vegetarianOnly || offersOnly || campusDealsOnly)
   const clearFilters = () => {
     setSearch('')
@@ -385,17 +614,20 @@ function HomeView({ navigate, budget, foods, loading, catalogError, retryCatalog
           <p>Find campus-loved meals that fit your mood, schedule and student budget.</p>
         </div>
         <div className="discovery-search-wrap">
-          <label className="discovery-search"><Search size={21} /><input value={search} onFocus={() => setSearchOpen(true)} onChange={(event) => { setSearch(event.target.value); setSearchOpen(true); setVisibleCount(8) }} onKeyDown={(event) => {
+          <label className="discovery-search"><Search size={21} /><input id="discovery-search-input" maxLength={100} value={search} onFocus={() => setSearchOpen(true)} onChange={(event) => { setSearch(event.target.value); setSearchOpen(true); setVisibleCount(8) }} onKeyDown={(event) => {
             if (event.key === 'Enter') applySearch(search)
             if (event.key === 'Escape') setSearchOpen(false)
           }} placeholder="Search restaurants, dishes or cuisines" aria-label="Search restaurants, dishes or cuisines" /><button onClick={() => search ? applySearch('') : setSearchOpen(!searchOpen)} aria-label={search ? 'Clear search' : 'Show search suggestions'}>{search ? <X size={18} /> : <ArrowRight size={18} />}</button></label>
           {searchOpen && <div className="search-suggestions">
-            {suggestions.length > 0 ? <><span className="suggestion-label">Matching dishes</span>{suggestions.map((food) => <button key={food.id} onClick={() => applySearch(food.name)}><Search size={15} /><span><strong>{food.name}</strong><small>{food.restaurant} · {food.cuisine}</small></span><b>₹{food.price}</b></button>)}</> :
+            {foodSuggestions.length > 0 || restaurantSuggestions.length > 0 ? <>
+              {restaurantSuggestions.length > 0 && <><span className="suggestion-label">Restaurants</span>{restaurantSuggestions.map((restaurant) => <button key={restaurant.id} onClick={() => { setSearchOpen(false); openRestaurant(restaurant.id) }}><MapPin size={15} /><span><strong>{restaurant.name}</strong><small>{restaurant.cuisine} · {restaurant.time} min</small></span><ArrowRight size={15} /></button>)}</>}
+              {foodSuggestions.length > 0 && <><span className="suggestion-label">Dishes</span>{foodSuggestions.map((food) => <button key={food.id} onClick={() => applySearch(food.name)}><Search size={15} /><span><strong>{food.name}</strong><small>{food.restaurant} · {food.cuisine}</small></span><b>₹{food.price}</b></button>)}</>}
+            </> :
               <><div className="suggestion-title-row"><span className="suggestion-label">{searchTerm ? 'No dish match yet · try a popular search' : searchHistory.length ? 'Recent searches' : 'Popular searches'}</span>{searchHistory.length > 0 && !searchTerm && <button className="clear-history" onClick={() => { setSearchHistory([]); localStorage.removeItem('kuchkhaaye.searchHistory') }}>Clear</button>}</div>
                 {(searchTerm ? ['Paneer', 'Rolls', 'Maggi'] : searchHistory.length ? searchHistory : ['Paneer', 'Rolls', 'Maggi']).map((item) => <button className="simple-suggestion" key={item} onClick={() => applySearch(item)}><Search size={14} />{item}</button>)}</>}
           </div>}
         </div>
-        <div className="discovery-hero-note"><MapPin size={14} />Delivering around Northstar University <span>• Fictional campus demo</span></div>
+        <div className="discovery-hero-note"><MapPin size={14} />{isSupabaseConfigured ? `Delivery area · ${deliveryLocation}` : 'Delivering around Bennett University · D Block'}{!isSupabaseConfigured && <span>• Sample restaurant data</span>}</div>
       </section>
 
       <section className="food-category-section" aria-label="Browse food categories">
@@ -421,18 +653,19 @@ function HomeView({ navigate, budget, foods, loading, catalogError, retryCatalog
         </article>
       </section>
 
-      {!searchTerm && cuisine === 'All' && <div className="curated-discovery">
+      {!hasActiveFilters && <div className="curated-discovery">
         <RestaurantStrip title="Top rated around campus" subtitle="Student favourites worth coming back for" items={topRated} openRestaurant={openRestaurant} />
         <RestaurantStrip title="Good food, less waiting" subtitle="Quick picks for in-between lectures" items={fastDelivery} openRestaurant={openRestaurant} />
         <RestaurantStrip title="Budget-friendly bites" subtitle="Satisfying meals that leave room in your wallet" items={budgetMeals} openRestaurant={openRestaurant} />
-        <RestaurantStrip title="Picked for your budget" subtitle={`Campus favourites with something under ₹${budget.toLocaleString('en-IN')}`} items={recommended} openRestaurant={openRestaurant} />
+        <RestaurantStrip title="Recommended for students" subtitle={`Campus favourites with meals starting under ₹${studentPriceLimit.toLocaleString('en-IN')}`} items={recommended} openRestaurant={openRestaurant} />
       </div>}
 
       <section className="restaurant-discovery" id="restaurants">
-        <div className="discovery-section-heading restaurant-heading"><div><span className="eyebrow">From the campus neighbourhood</span><h2>Restaurants to explore <span>{loading ? '…' : restaurants.length}</span></h2><p>{loading ? 'Loading the campus menu…' : `${visibleRestaurants.length} ${visibleRestaurants.length === 1 ? 'restaurant' : 'restaurants'} match your filters`}</p></div><button className="text-button" onClick={() => navigate('hostel')}>Open now <ArrowRight size={15} /></button></div>
+        <div className="discovery-section-heading restaurant-heading"><div><span className="eyebrow">From the campus neighbourhood</span><h2>Restaurants to explore <span>{loading ? '…' : totalRestaurants}</span></h2><p>{loading ? 'Loading campus restaurants…' : `${totalRestaurants} ${totalRestaurants === 1 ? 'restaurant' : 'restaurants'} match your filters`}</p></div><button className="text-button" onClick={() => navigate('hostel')}>Hostel Hours <ArrowRight size={15} /></button></div>
+        {cuisineError && <div className="catalog-inline-error" role="alert">{cuisineError}<button onClick={() => void cuisinesQuery.refetch()}>Retry</button></div>}
         <div className="restaurant-filter-bar" aria-label="Restaurant filters">
           <button className="filter-label" aria-label="Reset all restaurant filters" disabled={!hasActiveFilters} onClick={clearFilters}><SlidersHorizontal size={15} />Filter</button>
-          <label className="filter-select"><ArrowUpDown size={14} /><span>Sort by</span><select aria-label="Sort restaurants by" value={sortBy} onChange={(event) => setSortBy(event.target.value)}><option value="relevance">Relevance</option><option value="rating">Rating</option><option value="delivery">Delivery time</option><option value="price">Price</option></select></label>
+          <label className="filter-select"><ArrowUpDown size={14} /><span>Sort by</span><select aria-label="Sort restaurants by" value={sortBy} onChange={(event) => setSortBy(event.target.value as RestaurantDiscoveryFilters['sortBy'])}><option value="relevance">Relevance</option><option value="rating">Rating</option><option value="delivery">Delivery time</option><option value="price_low">Price: low to high</option><option value="price_high">Price: high to low</option></select></label>
           <label className="filter-select"><Star size={14} /><span>Rating</span><select aria-label="Minimum rating" value={minimumRating} onChange={(event) => setMinimumRating(Number(event.target.value))}><option value={0}>Any</option><option value={4}>4.0+</option><option value={4.5}>4.5+</option><option value={4.7}>4.7+</option></select></label>
           <label className="filter-select"><Clock3 size={14} /><span>Delivery</span><select aria-label="Delivery time" value={maximumTime} onChange={(event) => setMaximumTime(Number(event.target.value))}><option value={0}>Any time</option><option value={20}>Under 20 min</option><option value={25}>Under 25 min</option><option value={30}>Under 30 min</option></select></label>
           <button className={`filter-chip ${vegetarianOnly ? 'selected' : ''}`} aria-pressed={vegetarianOnly} onClick={() => setVegetarianOnly(!vegetarianOnly)}><Leaf size={14} />Pure veg</button>
@@ -443,10 +676,11 @@ function HomeView({ navigate, budget, foods, loading, catalogError, retryCatalog
         <div className="restaurant-results-grid">
           {loading && Array.from({ length: 6 }, (_, index) => <div key={index} className="restaurant-skeleton" aria-hidden="true"><div /><span /><span /><span /></div>)}
           {!loading && catalogError && <div className="catalog-error-state" role="alert"><strong>We couldn’t load campus restaurants.</strong><span>{catalogError}</span><button className="outline-button" onClick={() => void retryCatalog()}>Try again</button></div>}
-          {!loading && !catalogError && visibleRestaurants.slice(0, visibleCount).map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} openRestaurant={openRestaurant} />)}
+          {!loading && !catalogError && visibleRestaurants.slice(0, isSupabaseConfigured ? visibleRestaurants.length : visibleCount).map((restaurant) => <RestaurantCard key={restaurant.id} restaurant={restaurant} openRestaurant={openRestaurant} />)}
           {!loading && !catalogError && visibleRestaurants.length === 0 && <div className="empty-results">No campus restaurants match those filters. Try a different cuisine, search or price range.</div>}
         </div>
-        {visibleRestaurants.length > visibleCount && <button className="load-more-restaurants" onClick={() => setVisibleCount((count) => count + 8)}>Show more restaurants <ChevronDown size={16} /></button>}
+        {!isSupabaseConfigured && visibleRestaurants.length > visibleCount && <button className="load-more-restaurants" onClick={() => setVisibleCount((count) => count + 8)}>Show more restaurants <ChevronDown size={16} /></button>}
+        {isSupabaseConfigured && discoveryQuery.hasNextPage && <button className="load-more-restaurants" disabled={discoveryQuery.isFetchingNextPage} onClick={() => void discoveryQuery.fetchNextPage()}>{discoveryQuery.isFetchingNextPage ? 'Loading more…' : 'Show more restaurants'} <ChevronDown size={16} /></button>}
       </section>
     </div>
   )
@@ -485,7 +719,7 @@ function RestaurantDetailView({ restaurantId, foods, cart, addToCart, removeFrom
   restaurantId?: string
   foods: Food[]
   cart: Food[]
-  addToCart: (food: Food) => void
+  addToCart: (food: Food, selectedCustomizations?: FoodCustomization[]) => void
   removeFromCart: (id: string) => void
   onApplyOffer: () => void
   navigate: (view: View) => void
@@ -493,6 +727,8 @@ function RestaurantDetailView({ restaurantId, foods, cart, addToCart, removeFrom
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [vegetarianOnly, setVegetarianOnly] = useState(false)
+  const [customizingFood, setCustomizingFood] = useState<Food | null>(null)
+  const [selectedCustomizationIds, setSelectedCustomizationIds] = useState<string[]>([])
   const restaurants = getRestaurantSummaries(foods)
   const restaurant = restaurants.find((item) => item.id === restaurantId)
   if (!restaurant && foods.length === 0) return <div className="loading-panel">Loading this campus menu…</div>
@@ -502,6 +738,16 @@ function RestaurantDetailView({ restaurantId, foods, cart, addToCart, removeFrom
   const menu = restaurant.foods.filter((food) => (selectedCategory === 'All' || (food.category ?? 'Menu') === selectedCategory)
     && (!vegetarianOnly || food.veg)
     && `${food.name} ${food.description ?? ''} ${food.tags.join(' ')}`.toLowerCase().includes(search.trim().toLowerCase()))
+  const openCustomizations = (food: Food) => {
+    setCustomizingFood(food)
+    setSelectedCustomizationIds((food.customizations ?? []).filter((item) => item.required).map((item) => item.id))
+  }
+  const addCustomizedFood = () => {
+    if (!customizingFood) return
+    const selected = (customizingFood.customizations ?? []).filter((item) => selectedCustomizationIds.includes(item.id))
+    addToCart(customizingFood, selected)
+    setCustomizingFood(null)
+  }
 
   return <section className="restaurant-detail">
     <button className="back-to-discovery" onClick={() => navigate('home')}><ChevronRight size={16} />All campus restaurants</button>
@@ -526,15 +772,26 @@ function RestaurantDetailView({ restaurantId, foods, cart, addToCart, removeFrom
       {menu.map((food) => {
         const quantity = cart.filter((item) => item.id === food.id).length
         return <article className="menu-item-card" key={food.id}>
-          <div className="menu-item-copy"><span className={`dietary-mark ${food.veg ? 'veg' : 'nonveg'}`} aria-label={food.veg ? 'Vegetarian' : 'Non-vegetarian'}><i /></span><h3>{food.name}</h3><strong>₹{food.price}</strong><p>{food.description || `${food.cuisine} favourite, made fresh to order.`}</p>{food.tags.includes('campus-deal') && <span className="menu-deal"><Sparkles size={12} />Student deal</span>}</div>
+          <div className="menu-item-copy"><span className={`dietary-mark ${food.veg ? 'veg' : 'nonveg'}`} aria-label={food.veg ? 'Vegetarian' : 'Non-vegetarian'}><i /></span><h3>{food.name}</h3><strong>₹{food.price}</strong><p>{food.description || `${food.cuisine} favourite, made fresh to order.`}</p>{food.tags.includes('campus-deal') && <span className="menu-deal"><Sparkles size={12} />Student deal</span>}{food.customizations && food.customizations.length > 0 && <span className="menu-customization-note">Customizations available</span>}</div>
           <div className="menu-item-image"><img src={food.image} alt="" loading="lazy" />
-            {quantity ? <div className="menu-quantity"><button aria-label={`Remove one ${food.name}`} onClick={() => removeFromCart(food.id)}>−</button><strong>{quantity}</strong><button aria-label={`Add one ${food.name}`} onClick={() => addToCart(food)}>+</button></div>
-              : <button className="menu-add-button" disabled={!food.available} onClick={() => addToCart(food)}>{food.available ? 'ADD' : 'UNAVAILABLE'}</button>}
+            {quantity ? <div className="menu-quantity"><button aria-label={`Remove one ${food.name}`} onClick={() => removeFromCart(food.id)}>−</button><strong>{quantity}</strong><button aria-label={`Add one ${food.name}`} onClick={() => food.customizations?.length ? openCustomizations(food) : addToCart(food)} disabled={!food.available}>+</button></div>
+              : <button className="menu-add-button" disabled={!food.available} onClick={() => food.customizations?.length ? openCustomizations(food) : addToCart(food)}>{food.available ? food.customizations?.length ? 'CUSTOMIZE' : 'ADD' : 'UNAVAILABLE'}</button>}
           </div>
         </article>
       })}
       {menu.length === 0 && <div className="empty-results">No menu items match this search. Try another dish or category.</div>}
     </div>
+    {customizingFood && <div className="customization-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCustomizingFood(null) }}>
+      <section className="customization-dialog" role="dialog" aria-modal="true" aria-labelledby="customization-title">
+        <div className="customization-heading"><div><span className="eyebrow">Make it yours</span><h2 id="customization-title">{customizingFood.name}</h2></div><button className="address-delete" aria-label="Close customizations" onClick={() => setCustomizingFood(null)}><X size={18} /></button></div>
+        <p>Choose available add-ons. Required options are included automatically.</p>
+        <div className="customization-options">{(customizingFood.customizations ?? []).map((item) => <label key={item.id}>
+          <input type="checkbox" checked={selectedCustomizationIds.includes(item.id)} disabled={item.required} onChange={(event) => setSelectedCustomizationIds((ids) => event.target.checked ? [...ids, item.id] : ids.filter((id) => id !== item.id))} />
+          <span>{item.name}{item.required && <small>Required</small>}</span><strong>{item.additionalPrice ? `+₹${item.additionalPrice}` : 'Included'}</strong>
+        </label>)}</div>
+        <button className="primary-button full" onClick={addCustomizedFood}>Add item · ₹{customizingFood.price + (customizingFood.customizations ?? []).filter((item) => selectedCustomizationIds.includes(item.id)).reduce((sum, item) => sum + item.additionalPrice, 0)}</button>
+      </section>
+    </div>}
     <p className="menu-demo-note">Menu items and prices are from the campus catalog. Fictional demo businesses are identified above.</p>
   </section>
 }
@@ -782,7 +1039,7 @@ function DropsView({ navigate, user }: { navigate: (v: View) => void; user: User
 
   const onlineDrops = dropsQuery.data?.items ?? []
   const localDrop: CampusDrop = {
-    id: 'local-block-c-drop', title: 'Block C Dinner Drop', destination: 'Hostel Block C · Northstar University',
+    id: 'local-d-block-drop', title: 'D Block Dinner Drop', destination: 'Hostel D Block · Bennett University',
     cutoff_at: new Date(appStartedAt.getTime() + 18 * 60_000).toISOString(), delivery_window: new Date(appStartedAt.getTime() + 48 * 60_000).toISOString(),
     target_participants: 20, status: 'open', participant_count: demoJoined ? 18 : 17, joined: demoJoined,
   }
@@ -800,7 +1057,7 @@ function DropsView({ navigate, user }: { navigate: (v: View) => void; user: User
     {actionError && <div className="backend-alert" role="alert">{actionError}</div>}
     {actionMessage && <div className="form-success" role="status">{actionMessage}</div>}
     {showCreate && <form className="drop-create-form" onSubmit={(event) => void createDrop(event)}>
-      <label>Drop title<input name="title" required minLength={4} maxLength={80} placeholder="Block C dinner run" /></label>
+      <label>Drop title<input name="title" required minLength={4} maxLength={80} placeholder="D Block dinner run" /></label>
       <label>Destination<input name="destination" required minLength={3} maxLength={160} placeholder="Hostel gate / common room" /></label>
       <label>Target participants<input name="target" type="number" min={2} max={200} defaultValue={5} required /></label>
       <p>Cutoff is in 30 minutes. Delivery is planned 30 minutes after cutoff. No actual delivery is booked by this prototype.</p>
@@ -852,6 +1109,7 @@ function MessView({ navigate, addToCart, foods, user }: { navigate: (v: View) =>
 function CartView({ cart, setCart, total, navigate, user, onOrderPlaced }: { cart: Food[]; setCart: (f: Food[]) => void; total: number; navigate: (v: View) => void; user: User | null; onOrderPlaced: (id: string) => void }) {
   const [checked, setChecked] = useState(false)
   const [address, setAddress] = useState('')
+  const [savedAddressId, setSavedAddressId] = useState<string | null>(null)
   const [coupon, setCoupon] = useState(() => {
     const pending = localStorage.getItem('kuchkhaaye.pendingCoupon') ?? ''
     localStorage.removeItem('kuchkhaaye.pendingCoupon')
@@ -859,13 +1117,30 @@ function CartView({ cart, setCart, total, navigate, user, onOrderPlaced }: { car
   })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const addressesQuery = useQuery({
+    queryKey: ['addresses', user?.id],
+    enabled: Boolean(isSupabaseConfigured && user && supabase && cart.length > 0),
+    queryFn: async () => {
+      if (!user || !supabase) return []
+      const { data, error } = await supabase.from('addresses')
+        .select('id,label,line,is_default')
+        .eq('user_id', user.id)
+        .order('is_default', { ascending: false })
+        .order('created_at', { ascending: false })
+      if (error) throw new Error(`Could not load saved addresses: ${error.message}`)
+      return data ?? []
+    },
+  })
   const multipleRestaurants = new Set(cart.map((item) => item.restaurant)).size > 1
+  const selectedAddressId = savedAddressId ?? addressesQuery.data?.find((item) => item.is_default)?.id ?? ''
+  const selectedAddress = addressesQuery.data?.find((item) => item.id === selectedAddressId)
+  const deliveryAddress = selectedAddress?.line ?? address
   if (cart.length === 0) return <section className="empty-cart"><div><ShoppingBag /></div><h1>Your cart is hungry</h1><p>Add something from the Campus Mode menu.</p><button className="primary-button" onClick={() => navigate('budgeter')}>Explore meals <ArrowRight size={17} /></button></section>
   const checkout = async () => {
     setError('')
     if (isSupabaseConfigured && !user) { navigate('auth'); return }
     if (isSupabaseConfigured && multipleRestaurants) { setError('Please place a separate order for each restaurant.'); return }
-    if (isSupabaseConfigured && address.trim().length < 6) { setError('Enter your delivery address before continuing.'); return }
+    if (isSupabaseConfigured && deliveryAddress.trim().length < 6) { setError('Enter your delivery address before continuing.'); return }
     if (!isSupabaseConfigured && coupon.trim() && (coupon.trim().toUpperCase() !== 'CAMPUS10' || total < 149)) {
       setError(coupon.trim().toUpperCase() !== 'CAMPUS10' ? 'That demo coupon is not valid. Try CAMPUS10.' : 'CAMPUS10 applies to demo orders of ₹149 or more.')
       return
@@ -873,7 +1148,7 @@ function CartView({ cart, setCart, total, navigate, user, onOrderPlaced }: { car
     setSubmitting(true)
     try {
       const orderId = isSupabaseConfigured
-        ? await placeOrder(cart, address, coupon)
+        ? await placeOrder(cart, deliveryAddress, coupon)
         : `local-${Date.now()}`
       onOrderPlaced(orderId)
       setChecked(true)
@@ -889,22 +1164,24 @@ function CartView({ cart, setCart, total, navigate, user, onOrderPlaced }: { car
     <>
       <PageHeading eyebrow="Demo checkout" title="Your cart" />
       {checked ? <section className="checkout-success"><div><Check /></div><h2>{isSupabaseConfigured ? 'Order placed' : 'Simulated order confirmed'}</h2><p>{isSupabaseConfigured ? 'Your order is in the restaurant queue.' : 'Local demo only. No payment or delivery request was made.'}</p></section> : (
-        <div className="cart-layout"><section className="cart-items">{cart.map((item, i) => <article className="cart-item" key={`${item.id}-${i}`}><img src={item.image} alt={item.name} /><div><strong>{item.name}</strong><span>{item.restaurant}</span></div><b>₹{item.price}</b><button aria-label={`Remove ${item.name}`} onClick={() => setCart(cart.filter((_, index) => index !== i))}><X /></button></article>)}
-          <div className="checkout-fields">{isSupabaseConfigured && multipleRestaurants && <p className="form-error" role="alert">Your cart has items from more than one restaurant. Remove items until only one restaurant remains.</p>}<label>Delivery address<input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Hostel, block and room" disabled={!isSupabaseConfigured} /></label><label>Coupon code<input value={coupon} onChange={(event) => setCoupon(event.target.value.toUpperCase())} placeholder="Optional" /></label>{!isSupabaseConfigured && coupon.trim().toUpperCase() === 'CAMPUS10' && total >= 149 && <p className="form-success" role="status">CAMPUS10 applied · 10% off your items subtotal</p>}{error && <p className="form-error" role="alert">{error}</p>}</div>
+        <div className="cart-layout"><section className="cart-items">{cart.map((item, i) => {
+          return <article className="cart-item" key={`${item.id}-${i}`}><img src={item.image} alt={item.name} /><div><strong>{item.name}</strong><span>{item.restaurant}</span>{item.selectedCustomizations && item.selectedCustomizations.length > 0 && <small>{item.selectedCustomizations.map((customization) => customization.name).join(', ')}</small>}</div><b>₹{getFoodUnitPrice(item)}</b><button aria-label={`Remove ${item.name}`} onClick={() => setCart(cart.filter((_, index) => index !== i))}><X /></button></article>
+        })}
+          <div className="checkout-fields">{isSupabaseConfigured && multipleRestaurants && <p className="form-error" role="alert">Your cart has items from more than one restaurant. Remove items until only one restaurant remains.</p>}<label>Delivery address{isSupabaseConfigured && user && <select value={selectedAddressId} onChange={(event) => setSavedAddressId(event.target.value)}><option value="">Enter a new address</option>{addressesQuery.data?.map((saved) => <option key={saved.id} value={saved.id}>{saved.label}{saved.is_default ? ' · Default' : ''}</option>)}</select>}{selectedAddress ? <span className="selected-address-line">{selectedAddress.line}</span> : <input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Hostel, block and room" disabled={!isSupabaseConfigured} />}{addressesQuery.isError && <small className="form-error">{addressesQuery.error.message}</small>}</label><label>Coupon code<input value={coupon} onChange={(event) => setCoupon(event.target.value.toUpperCase())} placeholder="Optional" /></label>{!isSupabaseConfigured && coupon.trim().toUpperCase() === 'CAMPUS10' && total >= 149 && <p className="form-success" role="status">CAMPUS10 applied · 10% off your items subtotal</p>}{error && <p className="form-error" role="alert">{error}</p>}</div>
         </section><aside className="bill-card"><h3>Bill summary</h3><div><span>Items subtotal</span><strong>₹{total}</strong></div><div><span>Delivery fee</span><strong>₹{isSupabaseConfigured ? 20 : 0}</strong></div>{isSupabaseConfigured && <div><span>Estimated tax</span><strong>₹{Math.round(total * 0.05)}</strong></div>}{!isSupabaseConfigured && coupon.trim().toUpperCase() === 'CAMPUS10' && total >= 149 && <div className="bill-discount"><span>Campus offer</span><strong>−₹{Math.round(total * 0.1)}</strong></div>}<div className="bill-total"><span>Estimated total</span><strong>₹{total + (isSupabaseConfigured ? 20 + Math.round(total * 0.05) : 0) - (!isSupabaseConfigured && coupon.trim().toUpperCase() === 'CAMPUS10' && total >= 149 ? Math.round(total * 0.1) : 0)}</strong></div><button className="primary-button full" onClick={() => void checkout()} disabled={submitting}>{submitting ? 'Placing order…' : isSupabaseConfigured ? 'Place order' : 'Place simulated order'} <ArrowRight size={17} /></button><p>{isSupabaseConfigured ? 'Payment collection is not enabled. This order will be created as unpaid.' : 'Demo only. No payment or delivery request will be made.'}</p></aside></div>
       )}
     </>
   )
 }
 
-function OrderHistoryView({ navigate, user, onSelect }: { navigate: (v: View) => void; user: User | null; onSelect: (id: string) => void }) {
+function OrderHistoryView({ navigate, user, onSelect, onReorder }: { navigate: (v: View) => void; user: User | null; onSelect: (id: string) => void; onReorder: (items: PastOrderLine[]) => void }) {
   const ordersQuery = useQuery({
     queryKey: ['orders', user?.id],
     enabled: Boolean(user && supabase),
     queryFn: async () => {
       if (!user || !supabase) return []
       const { data, error } = await supabase.from('orders')
-        .select('id,status,total,created_at,order_items(item_name,quantity)')
+        .select('id,status,total,created_at,order_items(item_name,quantity,menu_item_id,customizations)')
         .eq('user_id', user.id)
         .order('created_at', { ascending: false })
       if (error) throw new Error(`Could not load your order history: ${error.message}`)
@@ -917,7 +1194,10 @@ function OrderHistoryView({ navigate, user, onSelect }: { navigate: (v: View) =>
   if (ordersQuery.isLoading) return <div className="loading-panel">Loading your orders…</div>
   if (ordersQuery.isError) return <div className="backend-alert" role="alert">{ordersQuery.error.message}</div>
   const orders = ordersQuery.data ?? []
-  return <><PageHeading eyebrow="Your past orders" title="Order history" />{orders.length === 0 ? <div className="empty-results">No orders yet. Your first campus meal is a few taps away.</div> : <div className="order-list">{orders.map((order) => <article className="order-row" key={order.id}><div className="order-icon"><ShoppingBag /></div><div><strong>{order.order_items.map((line) => `${line.quantity}× ${line.item_name}`).join(', ')}</strong><span>{new Date(order.created_at).toLocaleString()} · {order.status.replaceAll('_',' ')}</span></div><b>₹{order.total.toLocaleString('en-IN')}</b><button className="outline-button" onClick={() => onSelect(order.id)}>Track order</button></article>)}</div>}</>
+  return <><PageHeading eyebrow="Your past orders" title="Order history" />{orders.length === 0 ? <div className="empty-results">No orders yet. Your first campus meal is a few taps away.</div> : <div className="order-list">{orders.map((order) => <article className="order-row" key={order.id}><div className="order-icon"><ShoppingBag /></div><div><strong>{order.order_items.map((line) => {
+    const options = getCustomizationNames(line.customizations)
+    return `${line.quantity}× ${line.item_name}${options.length ? ` (${options.join(', ')})` : ''}`
+  }).join(', ')}</strong><span>{new Date(order.created_at).toLocaleString()} · {order.status.replaceAll('_',' ')}</span></div><b>₹{order.total.toLocaleString('en-IN')}</b><div className="order-actions"><button className="outline-button" onClick={() => onSelect(order.id)}>Track order</button><button className="outline-button" onClick={() => onReorder(order.order_items)}>Reorder</button></div></article>)}</div>}</>
 }
 
 function TrackingView({ navigate, orderId }: { navigate: (v: View) => void; orderId: string | null }) {
@@ -980,6 +1260,34 @@ const authSchema = z.object({
 })
 type AuthValues = z.infer<typeof authSchema>
 
+function NotificationsView({ user, notifications, loading, error, navigate, onMarkRead, onMarkAllRead }: {
+  user: User | null
+  notifications: NotificationRow[]
+  loading: boolean
+  error: string
+  navigate: (view: View) => void
+  onMarkRead: (id: string) => void
+  onMarkAllRead: () => void
+}) {
+  return <>
+    <PageHeading
+      eyebrow={user ? 'Updates for your account' : 'Account updates'}
+      title="Notifications"
+      action={notifications.some((item) => !item.read_at) ? <button className="outline-button" onClick={onMarkAllRead}>Mark all as read</button> : undefined}
+    />
+    {!isSupabaseConfigured && <div className="demo-banner">Notifications need a connected Supabase account. Local demo orders do not create account notifications.</div>}
+    {isSupabaseConfigured && !user && <section className="empty-results"><p>Sign in to see order and account updates.</p><button className="primary-button" onClick={() => navigate('auth')}>Sign in <ArrowRight size={17} /></button></section>}
+    {loading && <div className="loading-panel">Loading your notifications…</div>}
+    {error && <div className="backend-alert" role="alert">{error}</div>}
+    {user && !loading && !error && notifications.length === 0 && <div className="empty-results">You’re all caught up. Order updates will appear here.</div>}
+    {user && notifications.length > 0 && <div className="notification-list">{notifications.map((item) => <article className={`notification-row ${item.read_at ? 'is-read' : 'is-unread'}`} key={item.id}>
+      <div className="notification-icon"><Bell size={18} /></div>
+      <div className="notification-copy"><strong>{item.title}</strong><p>{item.body}</p><time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time></div>
+      {!item.read_at && <button className="outline-button" onClick={() => onMarkRead(item.id)}>Mark read</button>}
+    </article>)}</div>}
+  </>
+}
+
 function AuthView({ onSuccess }: { onSuccess: () => void }) {
   const [mode, setMode] = useState<'login' | 'signup' | 'reset'>(() => new URLSearchParams(window.location.search).get('mode') === 'reset' ? 'reset' : 'login')
   const [message, setMessage] = useState('')
@@ -1040,26 +1348,30 @@ function AuthView({ onSuccess }: { onSuccess: () => void }) {
   </section>
 }
 
-function ProfileView({ user, navigate, signOut }: { user: User | null; navigate: (v: View) => void; signOut: () => Promise<void> }) {
+function ProfileView({ user, navigate, onLocationUpdated, signOut }: { user: User | null; navigate: (v: View) => void; onLocationUpdated: () => Promise<void>; signOut: () => Promise<void> }) {
   const profileQuery = useQuery({
     queryKey: ['profile', user?.id],
     enabled: Boolean(user && supabase),
     queryFn: async () => {
       if (!user || !supabase) return null
-      const [profileResult, campusesResult, hostelsResult] = await Promise.all([
+      const [profileResult, campusesResult, hostelsResult, addressesResult] = await Promise.all([
         supabase.from('profiles').select('full_name,role,campus_id,hostel_id,room,dietary_preferences,monthly_food_budget').eq('id', user.id).single(),
         supabase.from('campuses').select('id,name,city').order('name'),
         supabase.from('hostels').select('id,campus_id,name').order('name'),
+        supabase.from('addresses').select('id,label,line,is_default,hostel_id,room').eq('user_id', user.id).order('is_default', { ascending: false }).order('created_at', { ascending: false }),
       ])
       if (profileResult.error) throw new Error(`Could not load profile: ${profileResult.error.message}`)
       if (campusesResult.error) throw new Error(`Could not load campuses: ${campusesResult.error.message}`)
       if (hostelsResult.error) throw new Error(`Could not load hostels: ${hostelsResult.error.message}`)
-      return { profile: profileResult.data, campuses: campusesResult.data ?? [], hostels: hostelsResult.data ?? [] }
+      if (addressesResult.error) throw new Error(`Could not load saved addresses: ${addressesResult.error.message}`)
+      return { profile: profileResult.data, campuses: campusesResult.data ?? [], hostels: hostelsResult.data ?? [], addresses: addressesResult.data ?? [] }
     },
   })
   const [saveMessage, setSaveMessage] = useState('')
   const [saveError, setSaveError] = useState('')
   const [selectedCampus, setSelectedCampus] = useState('')
+  const [addressMessage, setAddressMessage] = useState('')
+  const [addressError, setAddressError] = useState('')
 
   const saveProfile = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1083,16 +1395,89 @@ function ProfileView({ user, navigate, signOut }: { user: User | null; navigate:
       monthly_food_budget: budget,
     }).eq('id', user.id)
     if (error) { setSaveError(`Profile could not be saved: ${error.message}`); return }
+    await onLocationUpdated()
     const budgetResult = await supabase.from('student_budgets').upsert({ user_id: user.id, monthly_limit: budget }, { onConflict: 'user_id' })
     if (budgetResult.error) { setSaveError(`Profile saved, but budget could not be saved: ${budgetResult.error.message}`); return }
     setSaveMessage('Profile and budget saved.')
     await profileQuery.refetch()
   }
 
+  const saveAddress = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!supabase || !user || !profileQuery.data) return
+    const form = event.currentTarget
+    const formData = new FormData(form)
+    const label = String(formData.get('addressLabel')).trim()
+    const line = String(formData.get('addressLine')).trim()
+    if (label.length < 2 || line.length < 6) {
+      setAddressError('Add a short label and a complete delivery address.')
+      setAddressMessage('')
+      return
+    }
+    setAddressError('')
+    setAddressMessage('')
+    const { data: savedAddress, error } = await supabase.from('addresses').insert({
+      user_id: user.id,
+      label,
+      line,
+      campus_id: profileQuery.data.profile.campus_id,
+      hostel_id: profileQuery.data.profile.hostel_id,
+      room: profileQuery.data.profile.room,
+      is_default: false,
+    }).select('id').single()
+    if (error) {
+      setAddressError(`Address could not be saved: ${error.message}`)
+      return
+    }
+    const { error: defaultError } = await supabase.rpc('set_default_address', { p_address_id: savedAddress.id })
+    if (defaultError) {
+      setAddressError(`Address saved, but could not be set as default: ${defaultError.message}`)
+      await profileQuery.refetch()
+      return
+    }
+    form.reset()
+    setAddressMessage('Address saved and set as your default delivery location.')
+    await profileQuery.refetch()
+  }
+
+  const setDefaultAddress = async (id: string) => {
+    if (!supabase) return
+    const { error } = await supabase.rpc('set_default_address', { p_address_id: id })
+    if (error) {
+      setAddressError(`Could not change your default address: ${error.message}`)
+      return
+    }
+    setAddressError('')
+    setAddressMessage('Default delivery address updated.')
+    await profileQuery.refetch()
+  }
+
+  const deleteAddress = async (id: string) => {
+    if (!supabase || !user || !profileQuery.data) return
+    const addresses = profileQuery.data.addresses
+    const address = addresses.find((item) => item.id === id)
+    const replacement = address?.is_default ? addresses.find((item) => item.id !== id) : undefined
+    if (replacement) {
+      const { error: defaultError } = await supabase.rpc('set_default_address', { p_address_id: replacement.id })
+      if (defaultError) {
+        setAddressError(`Could not choose a replacement default address: ${defaultError.message}`)
+        return
+      }
+    }
+    const { error } = await supabase.from('addresses').delete().eq('id', id).eq('user_id', user.id)
+    if (error) {
+      setAddressError(`Address could not be deleted: ${error.message}`)
+      return
+    }
+    setAddressError('')
+    setAddressMessage('Saved address removed.')
+    await profileQuery.refetch()
+  }
+
   if (!user) return <><PageHeading eyebrow="Local demo account" title="My profile" /><div className="demo-banner">No user account is signed in. Your shopping cart and budget are stored only in this browser.</div></>
   if (profileQuery.isLoading) return <div className="loading-panel">Loading your profile…</div>
   if (profileQuery.isError || !profileQuery.data) return <div className="backend-alert" role="alert">{profileQuery.error?.message ?? 'Profile was not found. Run the Supabase database migrations first.'}</div>
-  const profile = profileQuery.data.profile
+  const { profile, addresses, hostels } = profileQuery.data
   const displayName = profile.full_name || user.email || 'Student'
   return <>
     <PageHeading eyebrow="Account and campus preferences" title="My profile" action={<div className="profile-actions"><button className="outline-button" onClick={() => navigate('orders')}>My orders</button><button className="outline-button" onClick={() => void signOut()}>Sign out</button></div>} />
@@ -1101,12 +1486,28 @@ function ProfileView({ user, navigate, signOut }: { user: User | null; navigate:
       <label>Full name<input name="fullName" defaultValue={profile.full_name} required maxLength={80} /></label>
       <label>Campus<select name="campusId" value={selectedCampus || profile.campus_id || ''} onChange={(event) => setSelectedCampus(event.target.value)}><option value="">Choose a campus</option>{profileQuery.data.campuses.map((campus) => <option key={campus.id} value={campus.id}>{campus.name} · {campus.city}</option>)}</select></label>
       <label>Hostel<select name="hostelId" defaultValue={profile.hostel_id ?? ''}><option value="">Choose a hostel</option>{profileQuery.data.hostels.filter((hostel) => (selectedCampus || profile.campus_id) === hostel.campus_id).map((hostel) => <option key={hostel.id} value={hostel.id}>{hostel.name}</option>)}</select></label>
-      <label>Hostel / room<input name="room" defaultValue={profile.room ?? ''} placeholder="Block C · Room 204" /></label>
+      <label>Hostel / room<input name="room" defaultValue={profile.room ?? ''} placeholder="D Block · Room 204" /></label>
       <label>Monthly food budget (₹)<input name="monthlyFoodBudget" type="number" min="0" max="100000" defaultValue={profile.monthly_food_budget} required /></label>
       <fieldset><legend>Dietary preferences</legend>{['vegetarian','vegan','non_vegetarian','egg'].map((option) => <label className="checkbox-label" key={option}><input type="checkbox" name="dietary" value={option} defaultChecked={profile.dietary_preferences.includes(option)} />{option.replace('_', ' ')}</label>)}</fieldset>
       {saveError && <p className="form-error" role="alert">{saveError}</p>}{saveMessage && <p className="form-success" role="status">{saveMessage}</p>}
       <button className="primary-button" type="submit">Save profile</button>
     </form>
+    <section className="saved-addresses">
+      <div className="saved-addresses-heading"><div><span className="eyebrow">Delivery details</span><h2>Saved addresses</h2></div><span>{addresses.length} saved</span></div>
+      {addressError && <p className="form-error" role="alert">{addressError}</p>}
+      {addressMessage && <p className="form-success" role="status">{addressMessage}</p>}
+      {addresses.length === 0 && <p className="empty-addresses">Add a hostel or campus address to make checkout quicker.</p>}
+      <div className="saved-address-list">{addresses.map((address) => <article className="saved-address-card" key={address.id}>
+        <div><strong>{address.label}</strong>{address.is_default && <span className="default-address-badge">Default</span>}<p>{address.line}</p>{(address.room || hostels.find((hostel) => hostel.id === address.hostel_id)?.name) && <small>{[hostels.find((hostel) => hostel.id === address.hostel_id)?.name, address.room].filter(Boolean).join(' · ')}</small>}</div>
+        <div className="saved-address-actions">{!address.is_default && <button className="outline-button" onClick={() => void setDefaultAddress(address.id)}>Set default</button>}<button className="address-delete" onClick={() => void deleteAddress(address.id)} aria-label={`Remove ${address.label} address`}><X size={16} /></button></div>
+      </article>)}</div>
+      <form className="address-form" onSubmit={(event) => void saveAddress(event)}>
+        <label>Address label<input name="addressLabel" required minLength={2} maxLength={40} placeholder="Hostel, home, library…" /></label>
+        <label>Delivery address<input name="addressLine" required minLength={6} maxLength={240} placeholder="Building, block, gate or landmark" /></label>
+        <button className="primary-button" type="submit"><Plus size={16} />Save address</button>
+        <small>Campus, hostel and room details are taken from your profile.</small>
+      </form>
+    </section>
   </>
 }
 

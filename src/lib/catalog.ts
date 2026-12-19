@@ -1,5 +1,13 @@
 import { isSupabaseConfigured, supabase } from './supabase'
 import { filterRecommendations } from './recommendation'
+import { groupCartItems } from './cart'
+
+export type FoodCustomization = {
+  id: string
+  name: string
+  additionalPrice: number
+  required: boolean
+}
 
 export type Food = {
   id: string
@@ -23,9 +31,58 @@ export type Food = {
   tags: string[]
   reason: string
   available: boolean
+  customizations?: FoodCustomization[]
+  selectedCustomizations?: FoodCustomization[]
 }
 
-export const demoFoods: Food[] = [
+export type RestaurantDiscoveryFilters = {
+  search: string
+  cuisine: string | null
+  minRating: number
+  maxDeliveryMinutes: number | null
+  maxPrice: number | null
+  vegetarianOnly: boolean
+  offersOnly: boolean
+  campusDealsOnly: boolean
+  sortBy: 'relevance' | 'rating' | 'delivery' | 'price_low' | 'price_high'
+}
+
+export type RestaurantDishSuggestion = {
+  id: string
+  name: string
+  price: number
+  restaurant: string
+  cuisine: string
+}
+
+export type RestaurantDiscoveryRestaurant = {
+  id: string
+  name: string
+  description: string
+  cuisine: string
+  image: string
+  rating: number
+  time: number
+  distance: number
+  isOpen: boolean
+  isFictional: boolean
+  minPrice: number
+  maxPrice: number
+  isPureVeg: boolean
+  hasCampusDeal: boolean
+  hasOffer: boolean
+  matchingDishes: RestaurantDishSuggestion[]
+}
+
+export type RestaurantDiscoveryPage = {
+  items: RestaurantDiscoveryRestaurant[]
+  page: number
+  totalCount: number
+}
+
+export const RESTAURANT_PAGE_SIZE = 8
+
+const demoFoodSeeds: Food[] = [
   { id: '50000000-0000-4000-8000-000000000001', restaurantId: '30000000-0000-4000-8000-000000000001', name: 'Paneer Tikka Roll', restaurant: 'The Rolling Pin', restaurantDescription: 'Campus-favourite wraps made fresh to order.', restaurantImage: 'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Student favourites', price: 129, rating: 4.6, time: 24, image: 'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=700&q=85', veg: true, spicy: true, tags: ['spicy','filling','lunch','dinner','campus-deal'], reason: 'Fits your budget and packs a spicy, filling punch', available: true, restaurantOpen: true, restaurantDistanceKm: 0.8, restaurantIsFictional: true },
   { id: '50000000-0000-4000-8000-000000000002', restaurantId: '30000000-0000-4000-8000-000000000002', name: 'Loaded Masala Maggi', restaurant: 'Noodle Nest', restaurantDescription: 'Comfort bowls and quick student meals.', restaurantImage: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=900&q=85', cuisine: 'Street Food', category: 'Quick bites', price: 89, rating: 4.4, time: 18, image: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=700&q=85', veg: true, spicy: true, tags: ['spicy','quick','snacks','midnight'], reason: 'Best value: quick, comforting and budget-friendly', available: true, restaurantOpen: true, restaurantDistanceKm: 0.5, restaurantIsFictional: true },
   { id: '50000000-0000-4000-8000-000000000003', restaurantId: '30000000-0000-4000-8000-000000000003', name: 'Chicken Keema Pav', restaurant: 'Bombay Bites', restaurantDescription: 'Mumbai-inspired favourites for hungry students.', restaurantImage: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=900&q=85', cuisine: 'Maharashtrian', category: 'Mumbai classics', price: 149, rating: 4.7, time: 28, image: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=700&q=85', veg: false, spicy: true, tags: ['spicy','protein','dinner'], reason: 'A spicy, protein-rich meal at a student-friendly price', available: true, restaurantOpen: true, restaurantDistanceKm: 1.1, restaurantIsFictional: true },
@@ -50,6 +107,18 @@ export const demoFoods: Food[] = [
   { id: '50000000-0000-4000-8000-000000000022', restaurantId: '30000000-0000-4000-8000-000000000004', name: 'Chicken Dum Biryani', restaurant: 'Daawat Daily', restaurantDescription: 'Homestyle bowls, made with care.', restaurantImage: 'https://images.unsplash.com/photo-1596797038530-2c107229654b?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Daily bowls', price: 209, rating: 4.5, time: 22, image: 'https://images.unsplash.com/photo-1589302168068-964664d93dc0?auto=format&fit=crop&w=700&q=85', veg: false, spicy: false, tags: ['protein','filling','dinner'], reason: 'Slow-cooked biryani for a hearty dinner', available: true, restaurantOpen: true, restaurantDistanceKm: 1.4, restaurantIsFictional: true },
 ]
 
+export const demoFoods = demoFoodSeeds.map((food) => ({
+  ...food,
+  customizations: food.id === '50000000-0000-4000-8000-000000000001'
+    ? [{ id: 'demo-extra-paneer', name: 'Extra paneer', additionalPrice: 35, required: false }]
+    : food.id === '50000000-0000-4000-8000-000000000002'
+      ? [
+        { id: 'demo-extra-cheese', name: 'Add extra cheese', additionalPrice: 25, required: false },
+        { id: 'demo-extra-vegetables', name: 'Add extra vegetables', additionalPrice: 20, required: false },
+      ]
+      : [],
+}))
+
 type CatalogRow = {
   id: string
   category: { name: string } | null
@@ -60,6 +129,7 @@ type CatalogRow = {
   dietary_type: string
   tags: string[]
   is_available: boolean
+  customizations: { id: string; name: string; additional_price: number; is_required: boolean }[] | null
   restaurant: {
     id: string
     name: string
@@ -97,6 +167,12 @@ function mapCatalogRow(item: CatalogRow): Food {
     tags: item.tags,
     reason: `${item.restaurant.name} · ${item.restaurant.cuisine}`,
     available: item.is_available && item.restaurant.is_open,
+    customizations: (item.customizations ?? []).map((customization) => ({
+      id: customization.id,
+      name: customization.name,
+      additionalPrice: customization.additional_price,
+      required: customization.is_required,
+    })),
   }
 }
 
@@ -104,10 +180,86 @@ export async function fetchCatalog(): Promise<Food[]> {
   if (!isSupabaseConfigured || !supabase) return demoFoods
   const { data, error } = await supabase
     .from('menu_items')
-    .select('id,name,description,price,image_url,dietary_type,tags,is_available,category:menu_categories(name),restaurant:restaurants!inner(id,name,description,cuisine,rating,average_delivery_minutes,image_url,is_open,is_fictional,distance_km)')
+    .select('id,name,description,price,image_url,dietary_type,tags,is_available,category:menu_categories(name),customizations:item_customizations(id,name,additional_price,is_required),restaurant:restaurants!inner(id,name,description,cuisine,rating,average_delivery_minutes,image_url,is_open,is_fictional,distance_km)')
     .order('name')
   if (error) throw new Error(`Could not load the restaurant menu: ${error.message}`)
   return ((data ?? []) as unknown as CatalogRow[]).map(mapCatalogRow)
+}
+
+type RestaurantDiscoveryRow = {
+  id: string
+  name: string
+  description: string
+  cuisine: string
+  image_url: string | null
+  rating: number | string
+  average_delivery_minutes: number
+  distance_km: number | string
+  is_open: boolean
+  is_fictional: boolean
+  min_price: number
+  max_price: number
+  is_pure_veg: boolean
+  has_campus_deal: boolean
+  has_offer: boolean
+  matching_dishes: { id: string; name: string; price: number }[] | null
+  total_count: number | string
+}
+
+export async function fetchRestaurantDiscovery(
+  filters: RestaurantDiscoveryFilters,
+  page: number,
+): Promise<RestaurantDiscoveryPage> {
+  if (!supabase) throw new Error('Restaurant discovery requires Supabase configuration.')
+  const { data, error } = await supabase.rpc('discover_restaurants', {
+    p_search: filters.search.slice(0, 100) || null,
+    p_cuisine: filters.cuisine,
+    p_min_rating: filters.minRating,
+    p_max_delivery_minutes: filters.maxDeliveryMinutes,
+    p_max_price: filters.maxPrice,
+    p_vegetarian_only: filters.vegetarianOnly,
+    p_offers_only: filters.offersOnly,
+    p_campus_deals_only: filters.campusDealsOnly,
+    p_sort_by: filters.sortBy,
+    p_page: page,
+    p_page_size: RESTAURANT_PAGE_SIZE,
+  })
+  if (error) throw new Error(`Could not load campus restaurants: ${error.message}`)
+
+  const rows = (data ?? []) as unknown as RestaurantDiscoveryRow[]
+  return {
+    page,
+    totalCount: Number(rows[0]?.total_count ?? 0),
+    items: rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      cuisine: row.cuisine,
+      image: row.image_url ?? '',
+      rating: Number(row.rating),
+      time: row.average_delivery_minutes,
+      distance: Number(row.distance_km),
+      isOpen: row.is_open,
+      isFictional: row.is_fictional,
+      minPrice: row.min_price,
+      maxPrice: row.max_price,
+      isPureVeg: row.is_pure_veg,
+      hasCampusDeal: row.has_campus_deal,
+      hasOffer: row.has_offer,
+      matchingDishes: (row.matching_dishes ?? []).map((dish) => ({
+        ...dish,
+        restaurant: row.name,
+        cuisine: row.cuisine,
+      })),
+    })),
+  }
+}
+
+export async function fetchRestaurantCuisines(): Promise<string[]> {
+  if (!supabase) return [...new Set(demoFoods.map((food) => food.cuisine))].sort()
+  const { data, error } = await supabase.from('restaurants').select('cuisine').order('cuisine')
+  if (error) throw new Error(`Could not load restaurant cuisines: ${error.message}`)
+  return [...new Set((data ?? []).map((restaurant) => restaurant.cuisine))]
 }
 
 export async function fetchRemoteCart(): Promise<Food[]> {
@@ -119,19 +271,21 @@ export async function fetchRemoteCart(): Promise<Food[]> {
   if (cartError) throw new Error(`Could not load saved cart: ${cartError.message}`)
   if (!cart) return []
   const { data, error } = await supabase.from('cart_items')
-    .select('quantity,menu_item:menu_items!inner(id,name,price,image_url,dietary_type,tags,is_available,restaurant:restaurants!inner(name,cuisine,rating,average_delivery_minutes,image_url,is_open))')
+    .select('quantity,customizations,menu_item:menu_items!inner(id,name,description,price,image_url,dietary_type,tags,is_available,category:menu_categories(name),customizations:item_customizations(id,name,additional_price,is_required),restaurant:restaurants!inner(id,name,description,cuisine,rating,average_delivery_minutes,image_url,is_open,is_fictional,distance_km))')
     .eq('cart_id', cart.id)
   if (error) throw new Error(`Could not load saved cart items: ${error.message}`)
-  return ((data ?? []) as unknown as { quantity: number; menu_item: CatalogRow }[])
-    .flatMap((line) => Array.from({ length: line.quantity }, () => mapCatalogRow(line.menu_item)))
+  return ((data ?? []) as unknown as { quantity: number; customizations: string[]; menu_item: CatalogRow }[])
+    .flatMap((line) => Array.from({ length: line.quantity }, () => {
+      const food = mapCatalogRow(line.menu_item)
+      const selectedIds = new Set(line.customizations ?? [])
+      return { ...food, selectedCustomizations: (food.customizations ?? []).filter((item) => selectedIds.has(item.id)) }
+    }))
 }
 
 export async function syncRemoteCart(items: Food[]): Promise<void> {
   if (!supabase) return
-  const quantities = new Map<string, number>()
-  items.forEach((item) => quantities.set(item.id, (quantities.get(item.id) ?? 0) + 1))
   const { error } = await supabase.rpc('replace_cart_items', {
-    p_items: Array.from(quantities, ([menu_item_id, quantity]) => ({ menu_item_id, quantity })),
+    p_items: groupCartItems(items),
   })
   if (error) throw new Error(`Could not save your cart: ${error.message}`)
 }
@@ -153,15 +307,17 @@ export async function placeOrder(items: Food[], addressLine: string, couponCode?
     ? { data: existingAddress, error: null }
     : await supabase
       .from('addresses')
-      .insert({ user_id: user.id, label: 'Delivery', line: address, is_default: true })
+      .insert({ user_id: user.id, label: 'Delivery', line: address, is_default: false })
       .select('id')
       .single()
   if (addressError) throw new Error(`Could not save your delivery address: ${addressError.message}`)
-  const quantities = new Map<string, number>()
-  items.forEach((item) => quantities.set(item.id, (quantities.get(item.id) ?? 0) + 1))
+  if (!existingAddress) {
+    const { error: defaultError } = await supabase.rpc('set_default_address', { p_address_id: savedAddress.id })
+    if (defaultError) throw new Error(`Address saved, but could not set it as your default: ${defaultError.message}`)
+  }
   const { data, error } = await supabase.rpc('create_order', {
     p_address_id: savedAddress.id,
-    p_items: Array.from(quantities, ([menu_item_id, quantity]) => ({ menu_item_id, quantity })),
+    p_items: groupCartItems(items),
     p_coupon_code: couponCode?.trim() || null,
   })
   if (error) throw new Error(`Could not place your order: ${error.message}`)

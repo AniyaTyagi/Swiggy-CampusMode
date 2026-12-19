@@ -1,23 +1,67 @@
-# KuchKhaaye · Campus Mode
+#  KuchKhaaye · Campus Mode
 
-KuchKhaaye is a student-focused food discovery and ordering prototype for a fictional Northstar University campus. Its customer experience uses an original visual identity and common food-delivery patterns; it is not affiliated with Swiggy and does not use Swiggy assets or APIs.
+### Good food. Smart budgets. Better campus life.
 
-The project has two explicitly labelled operating modes:
+KuchKhaaye is a student-focused food discovery and ordering prototype for **Bennett University, Greater Noida**. The sample campus and delivery location are set to **D Block**. The app brings restaurant discovery, budget-aware recommendations and campus-focused tools together in one place.
 
-| Mode | What works | What is simulated or unavailable |
+> 🎓 Built for students who love good food and want to keep their budgets in check.
+
+Restaurant partners, menus, ratings, distances and delivery estimates in the sample catalog are fictional. KuchKhaaye is not affiliated with Swiggy and does not use its assets or APIs.
+
+##  What makes it different
+
+KuchKhaaye combines familiar restaurant discovery with tools for student routines:
+
+-  **Budget-first discovery** — explore meals by price, delivery time, rating and dietary options.
+-  **AI Food Budgeter** — get catalog-based meal suggestions, with deterministic fallback.
+-  **Campus Mode** — student-focused features in one place.
+-  **Hostel Hours** — browse food tagged for different meal periods and check restaurant availability.
+-  **Campus Drops** — create, join or leave a campus group-order plan.
+-  **Mess Escape** — view mess-menu information and explore alternatives.
+-  **Student Spending Tracker** — review recorded or demo food spending against a budget.
+
+## 🖥 Product features
+
+### Food discovery and ordering
+
+| Feature | Description |
+| --- | --- |
+| Restaurant discovery | Browse restaurant cards, cuisines, dishes, offers and campus deals. |
+| Search | Search restaurants, dishes and cuisines, with suggestions and recent searches. |
+| Filters and sorting | Combine rating, delivery-time, price, vegetarian, offer and campus-deal filters. |
+| Server-side discovery | Supabase mode uses database-backed filters, sorting and paginated restaurant summaries. |
+| Menus and add-ons | Search menu items, browse categories, and select available customizations. |
+| Cart | Update quantities and keep items grouped by their selected add-ons. |
+| Customer account | Edit profile and preferences, manage saved addresses, and choose a default address. |
+| Orders | View order history, reorder available items and follow supported order-status updates. |
+| Notifications | Read account notifications and receive Supabase Realtime updates when configured. |
+
+###  Campus Mode
+
+| Module | Current functionality |
+| --- | --- |
+|  AI Food Budgeter | Recommends available catalog items using budget and supported food preferences. |
+|  Student Spending Tracker | Tracks food expenses and remaining budget; it is not a stored-value wallet. |
+| Hostel Hours | Uses menu tags and restaurant open status, not configured hostel schedules. |
+| Campus Drops | Supports create, join and leave operations in Supabase mode. |
+|  Mess Escape | Reads campus mess-menu data and presents restaurant alternatives. |
+
+## Operating modes
+
+| Mode | Available | Simulated or not connected |
 | --- | --- | --- |
-| **Local demo** | Restaurant discovery, search, filters, menus, browser-persisted cart, Campus Mode tools and a sample coupon | Catalog is sample data; checkout and order tracking do not contact restaurants, couriers or payment providers |
-| **Supabase development** | Supabase Auth, PostgreSQL catalog/profile/cart, server-priced order creation, order history, authorized status updates and Realtime catalog/order updates | Payment collection, courier dispatch/GPS and several manager/admin tools are not implemented |
+| **Local demo** | Sample discovery, search, filters, menus, add-ons, browser-persisted cart and Campus Mode tools. | Checkout and tracking are demonstrations. No account, order, payment or delivery request is sent to a service. |
+| **Supabase development** | Authentication, PostgreSQL catalog, customer profile and preferences, addresses, cart, server-priced order creation, order history, notifications and supported Realtime updates. | Payment collection, restaurant fulfilment, courier dispatch, GPS tracking and partner/admin dashboard interfaces are not integrated. |
 
-The sample campus contains **five fictional restaurants and 22 menu items**. Fictional status, campus distances, ratings and sample imagery are for demonstration only.
+The sample catalog contains **five fictional restaurants and 22 menu items**. Demo content is illustrative; it does not represent live restaurant inventory.
 
-## Get started
+## Getting started
 
 ### Requirements
 
-- Node.js 20.19+ or 22.12+
+- Node.js `20.19+` or `22.12+`
 - npm
-- Optional: a Supabase project and the Supabase CLI
+- A Supabase project and Supabase CLI for connected development
 
 ### Run the local demo
 
@@ -26,9 +70,9 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173). Leave the Supabase variables unset to stay in local demo mode. The interface labels simulated checkout and tracking; no order is sent to a restaurant.
+Open [http://localhost:5173](http://localhost:5173). Leave both Supabase variables unset to run the clearly labelled local demo.
 
-### Run with Supabase
+### Connect a Supabase project
 
 1. Copy the environment template:
 
@@ -36,16 +80,16 @@ Open [http://localhost:5173](http://localhost:5173). Leave the Supabase variable
    Copy-Item .env.example .env.local
    ```
 
-2. Set these values in `.env.local` using your Supabase project's API settings:
+2. Set the project URL and **public anon key** in `.env.local`:
 
    ```dotenv
    VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
    VITE_SUPABASE_ANON_KEY=YOUR_PUBLIC_ANON_KEY
    ```
 
-   Both values are needed to enable Supabase mode. They are public browser configuration; **never** put a service-role key or other secret in a `VITE_` variable.
+   Set both values to enable Supabase mode. These values are visible in the browser. **Never put a service-role key, provider key or other secret in a `VITE_` variable.**
 
-3. Apply the database migrations:
+3. Sign in, link the project and apply pending migrations:
 
    ```powershell
    npx supabase login
@@ -53,56 +97,80 @@ Open [http://localhost:5173](http://localhost:5173). Leave the Supabase variable
    npx supabase db push
    ```
 
-   Migrations create the relational schema, Row Level Security policies, fictional seed catalog, Storage bucket permissions, Realtime publication entries and trusted database functions.
+   Migrations configure the database schema, sample catalog, Row Level Security policies, database functions and Realtime publication entries. Review and test them against a development or staging project before production.
 
-4. In the Supabase dashboard, configure Auth email confirmation and redirect URLs for `http://localhost:5173` and your deployed site.
+4. In the Supabase dashboard, configure email confirmation and Auth redirect URLs for `http://localhost:5173` and your deployed application.
 
-5. (Optional) Deploy the authenticated recommendation function:
+5. To enable the optional recommendation provider, deploy the Edge Function and set its secrets in Supabase:
 
    ```powershell
    npx supabase functions deploy recommendations
-   ```
-
-   It uses deterministic catalog ranking by default. To enable the optional OpenAI provider, set `OPENAI_API_KEY` as a **Supabase function secret**, not a frontend variable:
-
-   ```powershell
    npx supabase secrets set OPENAI_API_KEY=YOUR_PROVIDER_KEY
    npx supabase secrets set OPENAI_MODEL=YOUR_MODEL
    ```
 
-   The function validates recommendations against eligible database item IDs. Without provider credentials, recommendations use the deterministic fallback.
+   Recommendations can use deterministic catalog ranking when provider credentials are absent. Keep provider credentials in Supabase Function secrets.
 
-6. To grant manager or administrator access, create the Auth user first and then assign the required profile role or `restaurant_staff` record using a trusted project-admin process. Never expose a database service-role credential to the browser.
+6. Assign manager or administrator roles only through a trusted administrative process. Do not expose service-role credentials in the browser.
 
-## Product flows
+## 🧠 Recommendations
 
-- **Restaurant discovery:** search restaurants, dishes, cuisines and categories; review suggestions/history, browse food categories and curated rows, and combine rating, delivery-time, price, veg, offer and campus-deal filters. Supabase mode reads the catalog from PostgreSQL and refreshes cached availability when Realtime changes arrive.
-- **Restaurant menus:** open a restaurant detail route, search its menu, filter categories or vegetarian items, and add/remove quantities in the cart.
-- **Campus Mode:** AI Food Budgeter, budget/spending tracker, Hostel Hours, Campus Drops and Mess Escape are reachable from discovery and their dedicated views. Campus Drops supports authenticated create/join/leave RPCs in Supabase mode.
-- **Ordering:** the local checkout is explicitly simulated. In Supabase mode, authenticated checkout sends item IDs and quantities to a database function that recalculates current prices, validates availability/coupons, and creates the order and status history transactionally.
-- **Order tracking:** Supabase order status updates are authorized and delivered through Realtime. Local demo tracking is illustrative only; it does not claim GPS or courier integration.
+The AI Food Budgeter works with the available catalog rather than inventing restaurants or menu items. For example:
 
-## Architecture
+> “Suggest something spicy under ₹120 for my evening break.”
 
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS, React Router and TanStack Query.
-- [`src/App.tsx`](./src/App.tsx): application shell, discovery, customer views, cart, checkout and tracking.
-- [`src/lib/catalog.ts`](./src/lib/catalog.ts): sample catalog, Supabase catalog/cart/order access and recommendation integration.
-- [`src/lib/supabase.ts`](./src/lib/supabase.ts): public environment validation and optional Supabase client.
-- **Database:** PostgreSQL migrations in [`supabase/migrations`](./supabase/migrations) define profiles, campuses, restaurants, menus, carts, orders, budgets, drops, mess menus and related records.
-- **Server-side recommendations:** [`supabase/functions/recommendations`](./supabase/functions/recommendations) reads optional provider credentials only from the Edge Function environment.
+The current recommendation flow supports budget-based catalog ranking, supported food preferences, a deterministic fallback and an optional server-side provider. Recommendations are not a live feed of restaurant inventory.
 
-## Environment variables
+## Technology and structure
 
-| Variable | Where | Required | Purpose |
-| --- | --- | --- | --- |
-| `VITE_SUPABASE_URL` | `.env.local` | For Supabase mode | Supabase project URL |
-| `VITE_SUPABASE_ANON_KEY` | `.env.local` | For Supabase mode | Public/anon browser key, protected by RLS |
-| `OPENAI_API_KEY` | Supabase Function secret | No | Optional AI provider key; never expose to the frontend |
-| `OPENAI_MODEL` | Supabase Function secret | No | Optional model override |
+| Technology | Purpose |
+| --- | --- |
+| React, TypeScript and Vite | Frontend application and development/build tooling |
+| Tailwind CSS and application styles | Responsive presentation |
+| React Router | Client-side navigation |
+| TanStack Query | Server-state caching and invalidation |
+| React Hook Form and Zod | Form handling and validation |
+| Supabase Auth and PostgreSQL | Authentication and application data |
+| Row Level Security | Database access protection |
+| Supabase Realtime | Supported live data updates |
+| Supabase Edge Functions | Server-side recommendations |
+| OpenAI API | Optional recommendation provider |
 
-No payment-provider credentials are used. The application does not collect or store raw payment credentials.
+Key files:
+
+- [`src/App.tsx`](./src/App.tsx) — application shell, navigation, discovery, account views and Campus Mode.
+- [`src/lib/catalog.ts`](./src/lib/catalog.ts) — demo and Supabase catalog, cart, order and recommendation access.
+- [`src/lib/cart.ts`](./src/lib/cart.ts) — cart calculations, add-on selections and item grouping.
+- [`src/lib/supabase.ts`](./src/lib/supabase.ts) — Supabase client setup and public environment validation.
+- [`supabase/migrations/`](./supabase/migrations/) — schema, policies, sample data and database functions.
+- [`supabase/functions/recommendations/`](./supabase/functions/recommendations/) — recommendation Edge Function.
+
+### Database migrations
+
+Apply migrations in order with `npx supabase db push`:
+
+| Migration | Purpose |
+| --- | --- |
+| `202612060001_initial_schema.sql` | Core schema, database functions and RLS policies. |
+| `202612060002_demo_seed.sql` | Bennett University / D Block sample campus, fictional restaurants and demo data. |
+| `202612060003_discovery_catalog.sql` | Discovery catalog fields, Realtime publication entries and additional sample menu items. |
+| `202612190001_customer_account.sql` | Authenticated default-address function. |
+| `202612190002_menu_customizations.sql` | Menu add-ons, cart synchronization and server-priced order support. |
+| `202612190003_bennett_university_campus.sql` | Updates existing seeded campus and hostel rows to Bennett University and D Block. |
+| `202612190004_restaurant_discovery.sql` | RLS-respecting restaurant discovery with combined filters, sorting and pagination. |
+
+## 🔐 Security and data handling
+
+- User-owned profiles, addresses, carts, orders, budgets, spending records and notifications are protected by RLS.
+- Restaurant writes require an authorized staff assignment or administrator role.
+- The order function validates menu availability, selected add-ons and coupon eligibility, and calculates prices from current database values.
+- Order status changes are authorization-checked. Realtime status updates do not imply courier location or GPS tracking.
+- The frontend uses only the Supabase public anon key; privileged credentials belong on trusted servers or in Supabase Function secrets.
+- The application does not collect payment-card details or use payment-provider credentials.
 
 ## Quality checks
+
+Run the project checks before submitting changes:
 
 ```powershell
 npm run test
@@ -110,14 +178,30 @@ npm run lint
 npm run build
 ```
 
-## Security, data and known limitations
+## ⚠️ Current limitations
 
-- User-accessible tables use RLS. Private profile, address, cart, order, spending and notification data is scoped to the signed-in user; restaurant writes require an authorized staff record or administrator role.
-- Order totals are calculated from current database prices inside the `create_order` transaction. Order status transitions use an authorization-checked function.
-- Discovery filters currently run against the cached catalog returned by Supabase; “Show more” reveals more cached results rather than requesting another server page.
-- Images use remote Unsplash URLs. The Storage bucket and policies are configured, but restaurant managers do not yet have an image-upload interface.
-- Per-item customizations are represented in the schema but are not connected to the customer menu/cart flow. Restaurant/admin dashboards, review UI, saved-address management, notification center and browser end-to-end tests are also outstanding.
-- Campus Drops does not yet batch restaurant orders, account contributions/savings, send invitations or automatically expire records. Participant counts refresh periodically rather than through Realtime.
-- The student budget view is a spending tracker, not a stored-value wallet. Payments, courier dispatch and GPS tracking are not integrated.
-- Hostel Hours uses menu tags and restaurant open status; time-based schedules and geospatial delivery-radius calculations are not configured. Mess menus can be queried by campus/day, but dedicated mess-manager tooling is not available.
-- Supabase credentials were not provided for this workspace. Review and test migrations against a disposable Supabase project before production; configure backups, monitoring and provider policies before launch.
+KuchKhaaye is a student-focused prototype, not a live commercial food-delivery service.
+
+| Area | Current status |
+| --- | --- |
+| Restaurant and menu data | Five fictional sample restaurants and 22 illustrative menu items. |
+| Discovery | Server-side filters, sorting and pagination in Supabase mode; local demo uses sample data. |
+| Images | Remote Unsplash URLs; partner image-upload tools are not implemented. |
+| Checkout | Simulated locally; Supabase mode creates server-priced orders. No payment is collected. |
+| Order experience | Supported database status updates and Realtime; no courier dispatch or GPS tracking. |
+| Partner/admin tools | Restaurant partner and administrator dashboard interfaces are not implemented. |
+| Reviews | Review interface is not implemented. |
+| Campus Drops | Create, join and leave are supported; batching, contributions, calculated savings, invitations, expiry and participant Realtime are outstanding. |
+| AI Budgeter | Catalog-based recommendations and deterministic fallback; group recommendations and broader structured preference support are outstanding. |
+| Hostel Hours | Uses menu tags and restaurant open status, not configured schedules or geospatial delivery-radius calculations. |
+| Mess Escape | Mess menus can be queried by campus and day; dedicated mess-manager tooling is not available. |
+| Spending | A spending tracker, not a financial or stored-value wallet. |
+| Automated browser testing | End-to-end browser tests are not currently included. |
+
+In Supabase mode, Home loads paginated restaurant summaries. Menu-dependent screens load catalog data as needed. Restaurant fulfilment, courier dispatch, GPS, real inventory integrations and payment processing must not be assumed.
+
+---
+
+**KuchKhaaye · Campus Mode**
+
+*Good food. Smart budgets. Better campus life.* 💛
