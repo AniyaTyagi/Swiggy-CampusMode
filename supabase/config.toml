@@ -13,8 +13,15 @@ major_version = 17
 
 [auth]
 enabled = true
-site_url = "http://localhost:5173"
-additional_redirect_urls = ["http://localhost:5173/**"]
+site_url = "https://swiggy-delta-jet.vercel.app"
+additional_redirect_urls = [
+  "http://localhost:5173/**",
+  "https://swiggy-delta-jet.vercel.app/**",
+  "https://swiggy-aniya-tyagi-s-projects.vercel.app/",
+  "https://swiggy-aniya-tyagi-s-projects.vercel.app/**",
+  "https://swiggy-*-aniya-tyagi-s-projects.vercel.app",
+  "https://swiggy-*-aniya-tyagi-s-projects.vercel.app/**",
+]
 enable_signup = true
 
 [functions.recommendations]

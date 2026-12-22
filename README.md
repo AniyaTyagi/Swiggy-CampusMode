@@ -99,7 +99,7 @@ Open [http://localhost:5173](http://localhost:5173). Leave both Supabase variabl
 
    Migrations configure the database schema, sample catalog, Row Level Security policies, database functions and Realtime publication entries. Review and test them against a development or staging project before production.
 
-4. In the Supabase dashboard, configure email confirmation and Auth redirect URLs for `http://localhost:5173` and your deployed application.
+4. Configure Supabase Auth with `https://swiggy-delta-jet.vercel.app` as the Site URL, and allow redirects for `http://localhost:5173/**` and `https://swiggy-delta-jet.vercel.app/**`.
 
 5. To enable the optional recommendation provider, deploy the Edge Function and set its secrets in Supabase:
 
@@ -151,8 +151,10 @@ Behaviour: diet, spice and time words in the text act as filters (`non veg`, `no
 Connect it to Supabase (secrets, never `VITE_` variables):
 
 ```powershell
-npx supabase secrets set ML_API_URL=https://YOUR_ML_HOST/recommend ML_API_KEY=the-same-secret
+npx supabase secrets set ML_API_URL=https://swiggy-campusmode.onrender.com/recommend ML_API_KEY=YOUR_SHARED_SECRET
 ```
+
+Set the same `ML_API_KEY` in the Render service's environment and in Supabase Function secrets. The API returns 503 until the key is configured.
 
 The IDs in `foods_features.csv` must equal the `menu_items.id` values in Supabase; the Edge Function discards any id it does not know, and falls back to deterministic ranking if the service is unreachable (4 s timeout) or returns nothing. To teach the model new dishes, add them to the Supabase catalog **and** the CSV, then run `python train.py`. Existing Supabase projects need the new `202612210001_desserts_and_drinks.sql` migration (`npx supabase db push`) so the database ids match the model.
 
@@ -167,9 +169,11 @@ Setup (development works on `localhost` without Swiggy approval; production need
 ```powershell
 npx supabase db push                                   # adds swiggy_connections / swiggy_oauth_sessions
 $key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-npx supabase secrets set SWIGGY_TOKEN_KEY=$key SWIGGY_REDIRECT_URI=http://localhost:5173/budgeter
+npx supabase secrets set SWIGGY_TOKEN_KEY=$key SWIGGY_REDIRECT_URI=https://swiggy-delta-jet.vercel.app/budgeter
 npx supabase functions deploy swiggy-mcp
 ```
+
+Use `http://localhost:5173/budgeter` for local development instead. The production callback must be allow-listed by Swiggy.
 
 Then open **AI Food Budgeter → Connect Swiggy**, sign in, and switch on "Use live Swiggy menu".
 
