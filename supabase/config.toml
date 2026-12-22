@@ -19,3 +19,6 @@ enable_signup = true
 
 [functions.recommendations]
 verify_jwt = true
+
+[functions.swiggy-mcp]
+verify_jwt = true

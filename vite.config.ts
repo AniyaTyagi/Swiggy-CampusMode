@@ -1,10 +1,14 @@
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 
-// https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  resolve: {
+    // Tests only: lets Edge Function code that imports from esm.sh run against an in-memory stub.
+    alias: { 'https://esm.sh/@supabase/supabase-js@2': fileURLToPath(new URL('./src/test/supabaseStub.ts', import.meta.url)) },
+  },
   build: {
     rolldownOptions: {
       output: {

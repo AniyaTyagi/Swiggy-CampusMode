@@ -1,6 +1,7 @@
 import { isSupabaseConfigured, supabase } from './supabase'
-import { filterRecommendations } from './recommendation'
+import { rankRecommendations } from './recommendation'
 import { groupCartItems } from './cart'
+import { liveItemsToFoods, searchSwiggy } from './swiggyLive'
 
 export type FoodCustomization = {
   id: string
@@ -33,6 +34,8 @@ export type Food = {
   available: boolean
   customizations?: FoodCustomization[]
   selectedCustomizations?: FoodCustomization[]
+  /** 'swiggy' items come from the live Swiggy MCP menu: read-only, never added to our cart. */
+  source?: 'catalog' | 'swiggy'
 }
 
 export type RestaurantDiscoveryFilters = {
@@ -105,6 +108,16 @@ const demoFoodSeeds: Food[] = [
   { id: '50000000-0000-4000-8000-000000000020', restaurantId: '30000000-0000-4000-8000-000000000005', name: 'Masala Fries', restaurant: 'Campus Grill', restaurantDescription: 'Grilled bowls and late-night fuel.', restaurantImage: 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85', cuisine: 'Continental', category: 'Grill bowls', price: 89, rating: 4.8, time: 26, image: 'https://images.unsplash.com/photo-1573080496219-bb080dd4f877?auto=format&fit=crop&w=700&q=85', veg: true, spicy: true, tags: ['quick','snacks','midnight'], reason: 'Crispy, seasoned and made for sharing', available: true, restaurantOpen: true, restaurantDistanceKm: 1.7, restaurantIsFictional: true },
   { id: '50000000-0000-4000-8000-000000000021', restaurantId: '30000000-0000-4000-8000-000000000004', name: 'Veg Dum Biryani', restaurant: 'Daawat Daily', restaurantDescription: 'Homestyle bowls, made with care.', restaurantImage: 'https://images.unsplash.com/photo-1596797038530-2c107229654b?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Daily bowls', price: 159, rating: 4.5, time: 22, image: 'https://images.unsplash.com/photo-1589302168068-964664d93dc0?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['filling','lunch','dinner'], reason: 'Fragrant basmati with warming spices', available: true, restaurantOpen: true, restaurantDistanceKm: 1.4, restaurantIsFictional: true },
   { id: '50000000-0000-4000-8000-000000000022', restaurantId: '30000000-0000-4000-8000-000000000004', name: 'Chicken Dum Biryani', restaurant: 'Daawat Daily', restaurantDescription: 'Homestyle bowls, made with care.', restaurantImage: 'https://images.unsplash.com/photo-1596797038530-2c107229654b?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Daily bowls', price: 209, rating: 4.5, time: 22, image: 'https://images.unsplash.com/photo-1589302168068-964664d93dc0?auto=format&fit=crop&w=700&q=85', veg: false, spicy: false, tags: ['protein','filling','dinner'], reason: 'Slow-cooked biryani for a hearty dinner', available: true, restaurantOpen: true, restaurantDistanceKm: 1.4, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000023', restaurantId: '30000000-0000-4000-8000-000000000003', name: 'Cutting Chai', description: 'Strong Mumbai-style adrak chai served in a small glass.', restaurant: 'Bombay Bites', restaurantDescription: 'Mumbai-inspired favourites for hungry students.', restaurantImage: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=900&q=85', cuisine: 'Maharashtrian', category: 'Stall favourites', price: 29, rating: 4.7, time: 28, image: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['beverage','chai','hot','quick','snacks','evening','campus-deal'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: 1.1, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000024', restaurantId: '30000000-0000-4000-8000-000000000003', name: 'Jalebi with Rabri', description: 'Crisp hot jalebi with thick sweet rabri.', restaurant: 'Bombay Bites', restaurantDescription: 'Mumbai-inspired favourites for hungry students.', restaurantImage: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=900&q=85', cuisine: 'Maharashtrian', category: 'Stall favourites', price: 79, rating: 4.7, time: 28, image: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['sweet','dessert','hot','filling','evening'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: 1.1, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000025', restaurantId: '30000000-0000-4000-8000-000000000004', name: 'Gulab Jamun (2 pcs)', description: 'Soft khoya dumplings soaked in warm cardamom syrup.', restaurant: 'Daawat Daily', restaurantDescription: 'Homestyle bowls, made with care.', restaurantImage: 'https://images.unsplash.com/photo-1596797038530-2c107229654b?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Desserts', price: 59, rating: 4.5, time: 22, image: 'https://images.unsplash.com/photo-1596797038530-2c107229654b?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['sweet','dessert','comfort','campus-deal'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: 1.4, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000026', restaurantId: '30000000-0000-4000-8000-000000000004', name: 'Gajar Halwa', description: 'Slow-cooked carrot halwa with ghee and nuts.', restaurant: 'Daawat Daily', restaurantDescription: 'Homestyle bowls, made with care.', restaurantImage: 'https://images.unsplash.com/photo-1596797038530-2c107229654b?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Desserts', price: 89, rating: 4.5, time: 22, image: 'https://images.unsplash.com/photo-1596797038530-2c107229654b?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['sweet','dessert','comfort','filling'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: 1.4, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000027', restaurantId: '30000000-0000-4000-8000-000000000005', name: 'Cold Coffee', description: 'Thick chilled coffee blended with milk and ice.', restaurant: 'Campus Grill', restaurantDescription: 'Grilled bowls and late-night fuel.', restaurantImage: 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85', cuisine: 'Continental', category: 'Cafe corner', price: 99, rating: 4.8, time: 26, image: 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['beverage','coffee','cold','midnight','quick'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: 1.7, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000028', restaurantId: '30000000-0000-4000-8000-000000000005', name: 'Chocolate Brownie with Ice Cream', description: 'Warm eggless brownie with vanilla ice cream and chocolate sauce.', restaurant: 'Campus Grill', restaurantDescription: 'Grilled bowls and late-night fuel.', restaurantImage: 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85', cuisine: 'Continental', category: 'Cafe corner', price: 129, rating: 4.8, time: 26, image: 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['sweet','dessert','chocolate','ice-cream','midnight'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: 1.7, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000029', restaurantId: '30000000-0000-4000-8000-000000000005', name: 'Oreo Shake', description: 'Creamy milkshake blended with Oreo cookies.', restaurant: 'Campus Grill', restaurantDescription: 'Grilled bowls and late-night fuel.', restaurantImage: 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=85', cuisine: 'Continental', category: 'Cafe corner', price: 119, rating: 4.8, time: 26, image: 'https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['beverage','shake','sweet','chocolate','cold'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: 1.7, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000030', restaurantId: '30000000-0000-4000-8000-000000000001', name: 'Mango Lassi', description: 'Thick chilled yoghurt lassi with sweet mango.', restaurant: 'The Rolling Pin', restaurantDescription: 'Campus-favourite wraps made fresh to order.', restaurantImage: 'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Cool drinks', price: 69, rating: 4.6, time: 24, image: 'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['beverage','lassi','sweet','cold','campus-deal'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: .8, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000031', restaurantId: '30000000-0000-4000-8000-000000000001', name: 'Fresh Lime Soda', description: 'Tangy fresh lime soda over ice with plain or salted options.', restaurant: 'The Rolling Pin', restaurantDescription: 'Campus-favourite wraps made fresh to order.', restaurantImage: 'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=900&q=85', cuisine: 'North Indian', category: 'Cool drinks', price: 49, rating: 4.6, time: 24, image: 'https://images.unsplash.com/photo-1626700051175-6818013e1d4f?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['beverage','soda','cold','quick','snacks'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: .8, restaurantIsFictional: true },
+  { id: '50000000-0000-4000-8000-000000000032', restaurantId: '30000000-0000-4000-8000-000000000002', name: 'Kulhad Masala Chai', description: 'Masala chai served in a clay kulhad.', restaurant: 'Noodle Nest', restaurantDescription: 'Comfort bowls and quick student meals.', restaurantImage: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=900&q=85', cuisine: 'Street Food', category: 'Hot drinks', price: 39, rating: 4.4, time: 18, image: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=700&q=85', veg: true, spicy: false, tags: ['beverage','chai','hot','snacks','evening','midnight'], reason: 'A sweet or cool pick that fits your budget', available: true, restaurantOpen: true, restaurantDistanceKm: .5, restaurantIsFictional: true },
 ]
 
 export const demoFoods = demoFoodSeeds.map((food) => ({
@@ -324,33 +337,95 @@ export async function placeOrder(items: Food[], addressLine: string, couponCode?
   return data
 }
 
+const MAX_RECOMMENDATIONS = 5
+
+export type RecommendationOptions = {
+  vegetarian: boolean
+  spicy: boolean
+  maxMinutes: number
+  nonVegetarian?: boolean
+  avoidSpicy?: boolean
+  keywords?: string[]
+  cheap?: boolean
+  people?: number
+  /** Ask the live Swiggy MCP menu first (read-only); falls back to the catalog with a notice. */
+  live?: boolean
+}
+
+export type RecommendationResponse = {
+  items: Food[]
+  provider: string
+  unmatchedKeywords: string[]
+  keywordsApplied: boolean
+  /** Set when the live Swiggy menu was requested: why it was used or why we fell back to the catalog. */
+  liveNotice?: string
+  source: 'catalog' | 'swiggy'
+}
+
 export async function recommendFoods(
   prompt: string,
   budget: number,
   foods: Food[],
-  options: { vegetarian: boolean; spicy: boolean; maxMinutes: number } = {
-    vegetarian: /vegetarian|\bveg\b/i.test(prompt),
-    spicy: /spicy/i.test(prompt),
-    maxMinutes: Number(prompt.match(/(?:within|in|under)\s*(\d+)\s*(?:min|minutes)/i)?.[1] ?? 90),
-  },
-): Promise<{ items: Food[]; provider: string }> {
-  const lowered = prompt.toLowerCase()
-  const dietary = options.vegetarian ? ['vegetarian'] : []
+  options: RecommendationOptions,
+): Promise<RecommendationResponse> {
+  const local = () => rankRecommendations(foods, {
+    budget,
+    vegetarian: options.vegetarian,
+    nonVegetarian: options.nonVegetarian,
+    spicy: options.spicy,
+    avoidSpicy: options.avoidSpicy,
+    maxMinutes: options.maxMinutes,
+    keywords: options.keywords,
+    cheap: options.cheap,
+    people: options.people,
+  })
+  let liveNotice: string | undefined
+  if (options.live) {
+    const live = await searchSwiggy((options.keywords ?? []).join(' '))
+    if (live.ok) {
+      const { foods: liveFoods, unlabelled } = liveItemsToFoods(live.items, { vegetarian: options.vegetarian, nonVegetarian: options.nonVegetarian ?? false })
+      // Swiggy already matched the dish words; we only apply budget, time, diet, spice and ordering.
+      const ranked = rankRecommendations(liveFoods, {
+        budget, vegetarian: false, nonVegetarian: false, spicy: options.spicy, avoidSpicy: options.avoidSpicy,
+        maxMinutes: options.maxMinutes, keywords: [], cheap: options.cheap, people: options.people,
+      })
+      const notes = [unlabelled ? `${unlabelled} Swiggy dish${unlabelled > 1 ? 'es' : ''} had no veg/non-veg label, so they were left out.` : '']
+      return {
+        items: ranked.items.slice(0, MAX_RECOMMENDATIONS).map((food) => ({ ...food, reason: `₹${food.price} fits your budget · live from Swiggy` })),
+        provider: 'Swiggy MCP (live)', unmatchedKeywords: [], keywordsApplied: (options.keywords ?? []).length > 0,
+        liveNotice: notes.filter(Boolean).join(' ') || undefined, source: 'swiggy',
+      }
+    }
+    liveNotice = `Swiggy live was not used: ${live.detail} Showing the campus catalog instead.`
+  }
   if (isSupabaseConfigured && supabase) {
+    const dietary = options.vegetarian ? ['vegetarian'] : options.nonVegetarian ? ['non_vegetarian'] : []
+    const query = (options.keywords ?? []).join(' ') || prompt.slice(0, 500)
     const { data, error } = await supabase.functions.invoke<{ item_ids: string[]; provider: string }>('recommendations', {
-      body: { prompt: prompt.slice(0, 500), budget, dietary, maxMinutes: options.maxMinutes },
+      body: {
+        prompt: query,
+        budget,
+        dietary,
+        spicy: options.spicy,
+        avoidSpicy: options.avoidSpicy ?? false,
+        cheap: options.cheap ?? false,
+        people: options.people ?? 1,
+        maxMinutes: options.maxMinutes,
+      },
     })
     if (!error && data) {
       const byId = new Map(foods.map((food) => [food.id, food]))
-      return { items: data.item_ids.map((id) => byId.get(id)).filter((food): food is Food => Boolean(food)), provider: data.provider }
+      const reference = local()
+      return {
+        items: data.item_ids.map((id) => byId.get(id)).filter((food): food is Food => Boolean(food)),
+        provider: data.provider,
+        unmatchedKeywords: reference.unmatchedKeywords,
+        keywordsApplied: reference.keywordsApplied,
+        liveNotice,
+        source: 'catalog' as const,
+      }
     }
   }
-  const items = filterRecommendations(foods, {
-    budget,
-    vegetarian: options.vegetarian,
-    spicy: options.spicy || lowered.includes('spicy'),
-    maxMinutes: options.maxMinutes,
-  })
-    .slice(0, 5)
-  return { items, provider: isSupabaseConfigured ? 'catalog fallback' : 'local deterministic demo' }
+  const ranked = local()
+  return { ...ranked, liveNotice, source: 'catalog', items: ranked.items.slice(0, MAX_RECOMMENDATIONS), provider: isSupabaseConfigured ? 'catalog fallback' : 'local deterministic demo' }
 }

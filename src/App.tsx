@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import type { User } from '@supabase/supabase-js'
@@ -13,6 +13,9 @@ import {
   X, Check, ChevronRight, Leaf, Star,
 } from 'lucide-react'
 import './App.css'
+import { parsePrompt } from './lib/promptParser'
+import { firstRelation } from './lib/relations'
+import { disconnectSwiggy, finishSwiggyConnect, getSwiggyStatus, isSwiggySignInPending, readSwiggyReturn, startSwiggyConnect, type SwiggyStatus } from './lib/swiggyLive'
 import { demoFoods, fetchCatalog, fetchRemoteCart, fetchRestaurantCuisines, fetchRestaurantDiscovery, placeOrder, recommendFoods, RESTAURANT_PAGE_SIZE, syncRemoteCart, type Food, type FoodCustomization, type RestaurantDiscoveryFilters, type RestaurantDiscoveryRestaurant } from './lib/catalog'
 import { calculateCartSubtotal, getFoodUnitPrice } from './lib/cart'
 import { configError, isSupabaseConfigured, supabase } from './lib/supabase'
@@ -25,7 +28,7 @@ const appStartedAt = new Date()
 const navItems: { id: View; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'budgeter', label: 'AI Food Budgeter', icon: Sparkles },
-  { id: 'wallet', label: 'My Wallet', icon: WalletCards },
+  { id: 'wallet', label: 'Spending Tracker', icon: WalletCards },
   { id: 'hostel', label: 'Hostel Hours', icon: Clock3 },
   { id: 'drops', label: 'Campus Drops', icon: Users },
   { id: 'mess', label: 'Mess Escape', icon: UtensilsCrossed },
@@ -81,8 +84,8 @@ function App() {
       if (error) throw new Error(`Could not load your campus location: ${error.message}`)
       return {
         room: data.room,
-        campus: data.campus[0] ?? null,
-        hostel: data.hostel[0] ?? null,
+        campus: firstRelation(data.campus),
+        hostel: firstRelation(data.hostel),
       }
     },
   })
@@ -196,6 +199,7 @@ function App() {
   }
 
   const addToCart = (food: Food, selectedCustomizations: FoodCustomization[] = []) => {
+    if (food.source === 'swiggy') return // live Swiggy dishes are read-only; they can never enter our cart or orders
     const selectedIds = new Set([
       ...selectedCustomizations.map((item) => item.id),
       ...(food.customizations ?? []).filter((item) => item.required).map((item) => item.id),
@@ -796,32 +800,123 @@ function RestaurantDetailView({ restaurantId, foods, cart, addToCart, removeFrom
   </section>
 }
 
+const DEFAULT_BUDGET = 150
+
 function BudgeterView({ addToCart, foods }: { navigate: (v: View) => void; addToCart: (f: Food) => void; foods: Food[] }) {
   const [prompt, setPrompt] = useState('I’m hungry, have ₹150 and want something spicy')
   const [loading, setLoading] = useState(false)
   const [searched, setSearched] = useState(false)
-  const [budget, setBudget] = useState(150)
+  const [budget, setBudget] = useState(DEFAULT_BUDGET)
+  const [summary, setSummary] = useState('')
+  const [notes, setNotes] = useState<string[]>([])
   const [results, setResults] = useState<Food[]>([])
   const [provider, setProvider] = useState('')
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [vegetarian, setVegetarian] = useState(false)
   const [spicy, setSpicy] = useState(false)
   const [maxMinutes, setMaxMinutes] = useState(90)
+  const [swiggy, setSwiggy] = useState<SwiggyStatus>({ enabled: false, connected: false })
+  const [useLive, setUseLive] = useState(false)
+  const [liveBusy, setLiveBusy] = useState(false)
+  const [liveMessage, setLiveMessage] = useState('')
+  const [liveShown, setLiveShown] = useState(false)
+  const swiggyInit = useRef<Promise<SwiggyStatus> | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    // One shared promise so React StrictMode's double effect cannot use the single-use OAuth state twice.
+    swiggyInit.current ??= (async () => {
+      const returned = readSwiggyReturn(window.location.search, isSwiggySignInPending())
+      if (returned) {
+        window.history.replaceState({}, '', window.location.pathname)
+        try {
+          await finishSwiggyConnect(returned.code, returned.state)
+          setLiveMessage('Swiggy connected. Turn on “Use live Swiggy menu” to try it.')
+        } catch (reason) {
+          setLiveMessage(reason instanceof Error ? reason.message : 'Could not connect Swiggy.')
+        }
+      }
+      return getSwiggyStatus()
+    })()
+    void swiggyInit.current.then((status) => { if (!cancelled) setSwiggy(status) })
+    return () => { cancelled = true }
+  }, [])
+
+  const connectSwiggy = async () => {
+    setLiveBusy(true)
+    setLiveMessage('')
+    try {
+      window.location.assign(await startSwiggyConnect())
+    } catch (reason) {
+      setLiveMessage(reason instanceof Error ? reason.message : 'Could not start the Swiggy connection.')
+      setLiveBusy(false)
+    }
+  }
+  const disconnectLive = async () => {
+    setLiveBusy(true)
+    await disconnectSwiggy()
+    setSwiggy((current) => ({ ...current, connected: false }))
+    setUseLive(false)
+    setLiveMessage('Swiggy disconnected.')
+    setLiveBusy(false)
+  }
 
   const submit = async () => {
     setLoading(true)
     setSearched(false)
+    setLiveMessage('')
     try {
-      const detected = prompt.match(/₹?\s*(\d+)/)?.[1]
-      const nextBudget = detected ? Number(detected) : budget
+      const parsed = parsePrompt(prompt)
+      const budgetProblem = parsed.budget === null ? parsed.issues.find((issue) => issue.startsWith('Budget')) : undefined
+      if (budgetProblem) {
+        setNotes([budgetProblem])
+        setSummary('')
+        setResults([])
+        setProvider('input check')
+        setLoading(false)
+        setSearched(true)
+        return
+      }
+      // Each message is parsed on its own: a budget from an earlier prompt never leaks into this one.
+      const nextBudget = parsed.budget ?? DEFAULT_BUDGET
+      const nextVegetarian = parsed.diet ? parsed.diet === 'veg' : vegetarian
+      const nextNonVeg = parsed.diet === 'nonveg'
+      const nextSpicy = parsed.avoidSpicy ? false : parsed.spicy || spicy
+      const nextMinutes = parsed.maxMinutes ?? maxMinutes
       setBudget(nextBudget)
-      const response = await recommendFoods(prompt, nextBudget, foods, { vegetarian, spicy, maxMinutes })
+      const response = await recommendFoods(prompt, nextBudget, foods, {
+        vegetarian: nextVegetarian,
+        nonVegetarian: nextNonVeg,
+        spicy: nextSpicy,
+        avoidSpicy: parsed.avoidSpicy,
+        maxMinutes: nextMinutes,
+        keywords: parsed.keywords,
+        cheap: parsed.cheap,
+        people: parsed.people,
+        live: useLive && swiggy.connected,
+      })
+      const used = [
+        `₹${nextBudget}${parsed.people > 1 ? ` for ${parsed.people} people (₹${Math.floor(nextBudget / parsed.people)} each)` : ' budget'}`,
+        nextVegetarian ? 'vegetarian' : nextNonVeg ? 'non-vegetarian' : '',
+        nextSpicy ? 'spicy' : parsed.avoidSpicy ? 'not spicy' : '',
+        nextMinutes < 90 ? `delivery within ${nextMinutes} min` : '',
+        response.keywordsApplied ? `matching “${parsed.keywords.filter((word) => !response.unmatchedKeywords.includes(word)).map((word) => parsed.keywordLabels[word] ?? word).join(' ')}”` : '',
+      ].filter(Boolean)
+      const extra: string[] = [...parsed.issues]
+      if (response.liveNotice) extra.push(response.liveNotice)
+      if (parsed.budget === null) extra.push(`No budget found in your message, so I used ₹${DEFAULT_BUDGET}. Add something like “under ₹120” to change it.`)
+      if (response.unmatchedKeywords.length) extra.push(`Nothing on the menu matches “${response.unmatchedKeywords.map((word) => parsed.keywordLabels[word] ?? word).join(', ')}”${response.keywordsApplied ? ', so I ignored it' : '. Try a dish like paneer, biryani, maggi or roll'}.`)
+      setSummary(`Using ${used.join(' · ')}.`)
+      setNotes(extra)
       setResults(response.items)
       setProvider(response.provider)
+      setLiveShown(response.source === 'swiggy')
       setLoading(false)
       setSearched(true)
     } catch (reason) {
       setProvider(reason instanceof Error ? reason.message : 'Recommendation request failed.')
+      setNotes([])
+      setSummary('')
       setResults([])
       setLoading(false)
       setSearched(true)
@@ -832,13 +927,13 @@ function BudgeterView({ addToCart, foods }: { navigate: (v: View) => void; addTo
 
   return (
     <>
-      <PageHeading eyebrow="Deterministic demo AI" title="AI Food Budgeter" action={<span className="demo-label">Demo mode</span>} />
+      <PageHeading eyebrow="Deterministic demo AI" title="AI Food Budgeter" action={<span className="demo-label">{liveShown ? 'Live Swiggy data' : 'Demo mode'}</span>} />
       <div className="budgeter-layout">
         <section className="chat-panel">
           <div className="chat-heading"><div className="bot-avatar"><Bot /></div><div><strong>Khaaye AI</strong><span><i /> Ready to help</span></div></div>
           <div className="chat-body">
             <div className="user-message">{prompt}</div>
-            {searched && <div className="assistant-message"><div className="mini-bot"><Sparkles size={14} /></div><div><strong>I found these for you</strong><p>Using your ₹{budget} budget, vegetarian preference and spice craving.</p></div></div>}
+            {searched && <div className="assistant-message"><div className="mini-bot"><Sparkles size={14} /></div><div><strong>{results.length ? 'I found these for you' : 'No matches'}</strong>{summary && <p>{summary}</p>}{notes.map((note) => <p key={note} className="assistant-note">{note}</p>)}</div></div>}
           </div>
           <div className="prompt-area">
             <div className="prompt-chips">{promptChips.map((chip) => <button key={chip} onClick={() => setPrompt(chip)}>{chip}</button>)}</div>
@@ -846,6 +941,22 @@ function BudgeterView({ addToCart, foods }: { navigate: (v: View) => void; addTo
           </div>
         </section>
         <section className="recommendations">
+          {swiggy.enabled && (
+            <div className="swiggy-live-panel">
+              {swiggy.connected ? (
+                <>
+                  <label><input type="checkbox" checked={useLive} onChange={(event) => setUseLive(event.target.checked)} /> Use live Swiggy menu <small>(read-only)</small></label>
+                  <button onClick={disconnectLive} disabled={liveBusy}>Disconnect</button>
+                </>
+              ) : (
+                <>
+                  <span>Live Swiggy menu <small>(beta, read-only)</small></span>
+                  <button onClick={connectSwiggy} disabled={liveBusy}>Connect Swiggy</button>
+                </>
+              )}
+            </div>
+          )}
+          {liveMessage && <p className="assistant-note" role="status">{liveMessage}</p>}
           <div className="result-heading"><div><span>{searched ? `Ranked by ${provider}` : 'Best matches'}</span><strong>{loading ? 'Finding food…' : `${(searched ? results : foods.slice(0, 3)).length} recommendations`}</strong></div><button className="filter-button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}><Menu size={15} /> Filters</button></div>
           {filtersOpen && <div className="recommendation-filters"><label><input type="checkbox" checked={vegetarian} onChange={(event) => setVegetarian(event.target.checked)} /> Vegetarian</label><label><input type="checkbox" checked={spicy} onChange={(event) => setSpicy(event.target.checked)} /> Spicy</label><label>Max delivery<select value={maxMinutes} onChange={(event) => setMaxMinutes(Number(event.target.value))}><option value={20}>20 min</option><option value={30}>30 min</option><option value={45}>45 min</option><option value={90}>Any time</option></select></label><button onClick={() => void submit()}>Apply & search</button></div>}
           {loading ? (
@@ -857,10 +968,13 @@ function BudgeterView({ addToCart, foods }: { navigate: (v: View) => void; addTo
                   <div className="rank">{index + 1}</div>
                   <img src={food.image} alt={food.name} />
                   <div className="recommendation-copy"><div><h3>{food.name}</h3><strong>₹{food.price}</strong></div><p>{food.restaurant} · <Star size={12} fill="currentColor" /> {food.rating}</p><div className="match-reason"><Sparkles size={13} />{food.reason}</div><div className="rec-footer"><span><Clock3 size={13} />{food.time} min</span><b>₹{budget - food.price} left</b></div></div>
-                  <button className="round-add" onClick={() => addToCart(food)} aria-label={`Add ${food.name}`}><Plus /></button>
+                  {food.source === 'swiggy'
+                    ? <span className="swiggy-order-note">Order in the Swiggy app</span>
+                    : <button className="round-add" onClick={() => addToCart(food)} aria-label={`Add ${food.name}`}><Plus /></button>}
                 </article>
               ))}
-              {searched && results.length === 0 && <div className="empty-results">No available menu items matched those preferences and budget. Try raising your budget or relaxing a filter.</div>}
+              {searched && liveShown && results.length > 0 && <p className="swiggy-attribution">Powered by Swiggy. Prices, availability and delivery times come from Swiggy and can change. This app does not place Swiggy orders.</p>}
+              {searched && results.length === 0 && <div className="empty-results">No available menu item fits all of that. Try a higher budget, a longer delivery time or fewer filters.</div>}
             </div>
           )}
         </section>
@@ -928,7 +1042,7 @@ function WalletView({ budget, setBudget, navigate, user }: { budget: number; set
   }
   return (
     <>
-      <PageHeading eyebrow={isSupabaseConfigured && user ? 'Live spending tracker' : 'Local sample data · not stored value'} title="My Student Wallet" action={<button className="outline-button" onClick={() => { setDraftBudget(String(activeBudget)); setEditing(!editing) }}><CreditCard size={17} />{editing ? 'Close editor' : 'Edit budget'}</button>} />
+      <PageHeading eyebrow={isSupabaseConfigured && user ? 'Live spending tracker' : 'Local sample data · not stored value'} title="Student Spending Tracker" action={<button className="outline-button" onClick={() => { setDraftBudget(String(activeBudget)); setEditing(!editing) }}><CreditCard size={17} />{editing ? 'Close editor' : 'Edit budget'}</button>} />
       {walletQuery.isLoading && <div className="loading-panel">Loading spending data…</div>}
       {walletQuery.isError && <div className="backend-alert" role="alert">{walletQuery.error.message}</div>}
       {editing && <div className="budget-editor"><label>Monthly food budget (₹)<input type="number" min="0" max="100000" value={draftBudget} onChange={(event) => setDraftBudget(event.target.value)} /></label><button className="primary-button" onClick={() => void saveBudget()}>Save budget</button>{saveError && <p className="form-error">{saveError}</p>}</div>}

@@ -14,6 +14,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
+supabase/.temp/
 
 # Editor directories and files
 .vscode/*
@@ -25,3 +26,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Python ML service
+**/venv/
+**/__pycache__/
+*.pyc
+CampusMode-ML.zip
+.pytest_cache
+*.pyc

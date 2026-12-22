@@ -307,3 +307,13 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+.assistant-note { margin-top: 6px; font-size: 12px; color: #b45309; }
+
+.swiggy-live-panel { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 10px; border: 1px solid #fed7aa; border-radius: 12px; background: #fff7ed; font-size: 13px; }
+.swiggy-live-panel small { color: #9a3412; }
+.swiggy-live-panel label { display: flex; align-items: center; gap: 8px; }
+.swiggy-live-panel button { border: 1px solid #fb923c; background: #fff; color: #c2410c; border-radius: 999px; padding: 6px 12px; font-weight: 600; cursor: pointer; }
+.swiggy-live-panel button:disabled { opacity: .6; cursor: default; }
+.swiggy-order-note { align-self: center; font-size: 11px; color: #9a3412; max-width: 92px; text-align: center; }
+.swiggy-attribution { font-size: 12px; color: #78716c; margin: 8px 4px 0; }

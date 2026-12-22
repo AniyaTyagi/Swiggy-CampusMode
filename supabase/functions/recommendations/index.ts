@@ -23,7 +23,7 @@ Deno.serve(async (request: Request) => {
   if (rateLimitError) return Response.json({ error: 'Recommendation service is temporarily unavailable.' }, { status: 503, headers: corsHeaders })
   if (!withinRateLimit) return Response.json({ error: 'Too many requests. Please try again in a minute.' }, { status: 429, headers: corsHeaders })
 
-  let input: { prompt?: unknown; budget?: unknown; dietary?: unknown; maxMinutes?: unknown }
+  let input: { prompt?: unknown; budget?: unknown; dietary?: unknown; spicy?: unknown; avoidSpicy?: unknown; cheap?: unknown; people?: unknown; maxMinutes?: unknown }
   try {
     input = await request.json()
   } catch {
@@ -33,6 +33,13 @@ Deno.serve(async (request: Request) => {
   const budget = Number(input.budget)
   const maxMinutes = Number(input.maxMinutes ?? 90)
   const dietary = Array.isArray(input.dietary) ? input.dietary.filter((item): item is string => typeof item === 'string').slice(0, 8) : []
+  const spicy = input.spicy === true
+  const avoidSpicy = input.avoidSpicy === true && !spicy
+  const cheap = input.cheap === true
+  const people = Number.isInteger(Number(input.people)) ? Math.min(20, Math.max(1, Number(input.people))) : 1
+  const perPersonBudget = budget / people
+  const vegetarianOnly = dietary.includes('vegetarian')
+  const nonVegetarianOnly = !vegetarianOnly && dietary.includes('non_vegetarian')
   if (!Number.isFinite(budget) || budget < 1 || budget > 100000 || !Number.isFinite(maxMinutes) || maxMinutes < 1 || maxMinutes > 240) {
     return Response.json({ error: 'Budget or time limit is invalid.' }, { status: 400, headers: corsHeaders })
   }
@@ -47,44 +54,37 @@ Deno.serve(async (request: Request) => {
 
   const eligible = (candidates ?? []).filter((item) => {
     const restaurant = Array.isArray(item.restaurant) ? item.restaurant[0] : item.restaurant
+    const tags: string[] = Array.isArray(item.tags) ? item.tags : []
     return restaurant?.is_open && restaurant.average_delivery_minutes <= maxMinutes
-      && (!dietary.includes('vegetarian') || ['vegetarian', 'vegan'].includes(item.dietary_type))
+      && item.price <= perPersonBudget
+      && (!vegetarianOnly || ['vegetarian', 'vegan'].includes(item.dietary_type))
+      && (!nonVegetarianOnly || !['vegetarian', 'vegan'].includes(item.dietary_type))
+      && (!spicy || tags.includes('spicy'))
+      && (!avoidSpicy || !tags.includes('spicy'))
   })
-  const apiKey = Deno.env.get('OPENAI_API_KEY')
-  let rankedIds = eligible
-    .sort((a, b) => Number(b.price <= budget) - Number(a.price <= budget) || a.price - b.price)
-    .slice(0, 5)
-    .map((item) => item.id)
+  const ratingOf = (item: (typeof eligible)[number]) => {
+    const restaurant = Array.isArray(item.restaurant) ? item.restaurant[0] : item.restaurant
+    return Number(restaurant?.rating ?? 0)
+  }
+  // Deterministic order: cheapest first when asked, otherwise best-rated, then cheapest.
+  let rankedIds = eligible.slice()
+    .sort((a, b) => (cheap ? a.price - b.price : ratingOf(b) - ratingOf(a) || a.price - b.price))
+    .slice(0, 5).map((item) => item.id)
   let provider = 'deterministic'
-
-  if (apiKey && eligible.length > 0) {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: Deno.env.get('OPENAI_MODEL') ?? 'gpt-4o-mini',
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: 'Rank only the provided menu items for the student request. Return JSON {"item_ids":["id"]}. Never invent IDs, items, prices, or restaurants.' },
-          { role: 'user', content: JSON.stringify({ prompt, budget, dietary, candidates: eligible }) },
-        ],
-      }),
-    })
-    if (response.ok) {
-      const completion = await response.json()
-      try {
-        const proposed = JSON.parse(completion.choices[0].message.content).item_ids
+  const mlUrl = Deno.env.get('ML_API_URL')
+  const mlKey = Deno.env.get('ML_API_KEY')
+  if (mlUrl && mlKey && eligible.length > 0) {
+    try {
+      const response = await fetch(mlUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': mlKey }, signal: AbortSignal.timeout(4000), body: JSON.stringify({ query: prompt || 'popular food', budget: perPersonBudget, vegetarian_only: vegetarianOnly, spicy_only: spicy, max_time: maxMinutes, top_n: 5 }) })
+      if (response.ok) {
+        const result = await response.json()
         const allowed = new Set(eligible.map((item) => item.id))
-        if (Array.isArray(proposed)) {
-          rankedIds = [...new Set(proposed.filter((id: unknown): id is string => typeof id === 'string' && allowed.has(id)))].slice(0, 5)
-          provider = 'openai'
-        }
-      } catch {
-        provider = 'deterministic'
+        const proposed = Array.isArray(result.recommendations) ? result.recommendations.map((item: { id?: unknown }) => item.id) : []
+        const validIds = [...new Set(proposed.filter((id: unknown): id is string => typeof id === 'string' && allowed.has(id)))].slice(0, 5)
+        if (validIds.length > 0) { rankedIds = validIds; provider = 'campus-mode-tfidf' }
       }
-    }
+    } catch { provider = 'deterministic' }
   }
 
-  return Response.json({ item_ids: rankedIds, provider, ai_configured: Boolean(apiKey) }, { headers: corsHeaders })
+  return Response.json({ item_ids: rankedIds, provider, ml_configured: Boolean(mlUrl && mlKey) }, { headers: corsHeaders })
 })

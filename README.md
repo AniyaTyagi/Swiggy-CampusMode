@@ -53,7 +53,7 @@ KuchKhaaye combines familiar restaurant discovery with tools for student routine
 | **Local demo** | Sample discovery, search, filters, menus, add-ons, browser-persisted cart and Campus Mode tools. | Checkout and tracking are demonstrations. No account, order, payment or delivery request is sent to a service. |
 | **Supabase development** | Authentication, PostgreSQL catalog, customer profile and preferences, addresses, cart, server-priced order creation, order history, notifications and supported Realtime updates. | Payment collection, restaurant fulfilment, courier dispatch, GPS tracking and partner/admin dashboard interfaces are not integrated. |
 
-The sample catalog contains **five fictional restaurants and 22 menu items**. Demo content is illustrative; it does not represent live restaurant inventory.
+The sample catalog contains **five fictional restaurants and 32 menu items** (meals, chai and coffee, shakes, lassi, soda, and desserts such as gulab jamun, halwa and brownie). Demo content is illustrative; it does not represent live restaurant inventory.
 
 ## Getting started
 
@@ -119,7 +119,73 @@ The AI Food Budgeter works with the available catalog rather than inventing rest
 
 > “Suggest something spicy under ₹120 for my evening break.”
 
-The current recommendation flow supports budget-based catalog ranking, supported food preferences, a deterministic fallback and an optional server-side provider. Recommendations are not a live feed of restaurant inventory.
+Every message is parsed on its own (`src/lib/promptParser.ts`), so a budget from an earlier message never carries over:
+
+| You type | What the Budgeter understands |
+| --- | --- |
+| `Hungry in 30 min` | delivery within 30 minutes; **no budget found**, so the ₹150 default is used and the reply says so |
+| `₹200 in 20 minutes`, `under 150`, `Rs 100`, `1,500 rupees`, `hundred rupees` | budget (time phrases are removed first, so minutes are never read as rupees) |
+| `veg`, `non veg`, `not spicy`, `mild`, `teekha` | diet and spice filters, including negations |
+| `₹250 for two` | the budget is shared, so each dish must cost at most ₹125 |
+| `paneer rolls`, `chicken biryani` | dishes are ranked by name, tag, cuisine and category match |
+| `coffee` (not on the menu) | the reply says nothing matches and ignores the word instead of showing random dishes |
+
+The Filters panel (Vegetarian, Spicy, Max delivery) still works; words in the message take priority over it.
+
+### ML recommendation service (optional)
+
+`ml-service/` is a FastAPI + scikit-learn (TF-IDF, cosine similarity) service. It is only used in **Supabase mode**, through the `recommendations` Edge Function; the local demo uses the built-in ranking above.
+
+```powershell
+cd ml-service
+python -m venv venv ; .\venv\Scripts\activate
+pip install -r requirements-dev.txt
+python train.py            # rebuild recommender_artifacts.joblib after changing foods_features.csv or text_utils.py
+pytest                     # 65 tests: model behaviour + API auth/validation
+$env:ML_API_KEY = "choose-a-long-random-secret"
+uvicorn app:app --port 8000
+```
+
+Behaviour: diet, spice and time words in the text act as filters (`non veg`, `not spicy`, `in 30 minutes`), plurals are stemmed (`snack` = `snacks`), Hinglish words such as `teekha` are mapped, and a query whose dish words match nothing returns an empty list. A text with no dish words (`I am very hungry`) is ranked by rating and price fit.
+
+Connect it to Supabase (secrets, never `VITE_` variables):
+
+```powershell
+npx supabase secrets set ML_API_URL=https://YOUR_ML_HOST/recommend ML_API_KEY=the-same-secret
+```
+
+The IDs in `foods_features.csv` must equal the `menu_items.id` values in Supabase; the Edge Function discards any id it does not know, and falls back to deterministic ranking if the service is unreachable (4 s timeout) or returns nothing. To teach the model new dishes, add them to the Supabase catalog **and** the CSV, then run `python train.py`. Existing Supabase projects need the new `202612210001_desserts_and_drinks.sql` migration (`npx supabase db push`) so the database ids match the model.
+
+### Live Swiggy menu through Swiggy MCP (optional, read-only)
+
+In Supabase mode the Budgeter can search the real Swiggy Food menu through [Swiggy's MCP server](https://mcp.swiggy.com/builders/docs/start/what-is-swiggy-mcp/). It is **read-only by design**: the `swiggy-mcp` Edge Function reads the connected user's saved addresses to select Swiggy's resolved default address, then calls the discovered search tool. It never touches Swiggy's cart or order tools, live dishes cannot be added to this app's cart, and every live result carries "Powered by Swiggy" and says to order in the Swiggy app.
+
+How it works: the browser asks the Edge Function to connect → Swiggy's OAuth 2.1 + PKCE sign-in (phone number and OTP) → the function stores the tokens **encrypted (AES-256-GCM)** in `swiggy_connections`, a table only the service role can read → the Budgeter's "Use live Swiggy menu" switch sends your dish words to Swiggy and then applies your budget, delivery time, diet and spice limits to what comes back. If Swiggy is not connected, not configured or errors, the Budgeter falls back to the campus catalog and says why.
+
+Setup (development works on `localhost` without Swiggy approval; production needs [Swiggy's approval](https://mcp.swiggy.com/builders/access/) and an allow-listed redirect URI):
+
+```powershell
+npx supabase db push                                   # adds swiggy_connections / swiggy_oauth_sessions
+$key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+npx supabase secrets set SWIGGY_TOKEN_KEY=$key SWIGGY_REDIRECT_URI=http://localhost:5173/budgeter
+npx supabase functions deploy swiggy-mcp
+```
+
+Then open **AI Food Budgeter → Connect Swiggy**, sign in, and switch on "Use live Swiggy menu".
+
+| Secret | Purpose |
+| --- | --- |
+| `SWIGGY_TOKEN_KEY` (required) | 32 random bytes, base64. Encrypts stored Swiggy tokens. Losing it means users must reconnect. |
+| `SWIGGY_REDIRECT_URI` (required) | Exactly `<your app URL>/budgeter`. Must be allow-listed by Swiggy (`http://localhost` is allowed for development). |
+| `SWIGGY_MCP_URL` | Defaults to `https://mcp.swiggy.com/food`. |
+| `SWIGGY_CLIENT_ID` / `SWIGGY_CLIENT_SECRET` | Only if Swiggy gives you a fixed client; otherwise the function registers itself (Dynamic Client Registration). |
+| `SWIGGY_TOOL_SEARCH` | Exact name of the search tool if automatic detection picks the wrong one. |
+| `SWIGGY_EXTRA_ARGS` | Optional JSON for other required search inputs. The function looks up the connected user's resolved default Swiggy address automatically when needed. |
+| `SWIGGY_PRICE_DIVISOR` | `100` if Swiggy returns prices in paise. |
+
+**Not verified against the live service.** This was built from Swiggy's public documentation and tested against a mock MCP server (OAuth, SSE and JSON responses, token refresh, encryption, single-use state, read-only guarantee). Swiggy's real tool names, required inputs (for example a delivery address) and response format are discovered at runtime, so the first real connection may need `SWIGGY_TOOL_SEARCH`, `SWIGGY_EXTRA_ARGS` or `SWIGGY_PRICE_DIVISOR`. To see what Swiggy offers once connected, run `await supabase.functions.invoke('swiggy-mcp', { body: { action: 'tools' } })` in the browser console. If the search tool needs something the function cannot fill, the app shows a "setup required" message instead of guessing.
+
+Swiggy's terms apply: do not hide the Swiggy brand, do not alter prices or ranking claims, and do not store or reuse Swiggy data beyond what the terms allow. At the time of writing Swiggy orders are cash-on-delivery only and cannot be cancelled, which is another reason this integration never places orders.
 
 ## Technology and structure
 
@@ -141,6 +207,11 @@ Key files:
 - [`src/App.tsx`](./src/App.tsx) — application shell, navigation, discovery, account views and Campus Mode.
 - [`src/lib/catalog.ts`](./src/lib/catalog.ts) — demo and Supabase catalog, cart, order and recommendation access.
 - [`src/lib/cart.ts`](./src/lib/cart.ts) — cart calculations, add-on selections and item grouping.
+- [`src/lib/promptParser.ts`](./src/lib/promptParser.ts) — turns a free-text craving into budget, time, diet, spice and dish keywords.
+- [`src/lib/recommendation.ts`](./src/lib/recommendation.ts) — constraint filtering and keyword ranking used by the Budgeter.
+- [`supabase/functions/swiggy-mcp/`](./supabase/functions/swiggy-mcp/index.ts) and [`_shared/swiggyMcp.ts`](./supabase/functions/_shared/swiggyMcp.ts) — optional read-only Swiggy MCP bridge (OAuth + PKCE, MCP client, encrypted token storage).
+- [`src/lib/swiggyLive.ts`](./src/lib/swiggyLive.ts) — browser side of the Swiggy bridge; live dishes are read-only.
+- [`ml-service/`](./ml-service/) — optional FastAPI TF-IDF recommender, its training script and pytest suite.
 - [`src/lib/supabase.ts`](./src/lib/supabase.ts) — Supabase client setup and public environment validation.
 - [`supabase/migrations/`](./supabase/migrations/) — schema, policies, sample data and database functions.
 - [`supabase/functions/recommendations/`](./supabase/functions/recommendations/) — recommendation Edge Function.
@@ -158,6 +229,8 @@ Apply migrations in order with `npx supabase db push`:
 | `202612190002_menu_customizations.sql` | Menu add-ons, cart synchronization and server-priced order support. |
 | `202612190003_bennett_university_campus.sql` | Updates existing seeded campus and hostel rows to Bennett University and D Block. |
 | `202612190004_restaurant_discovery.sql` | RLS-respecting restaurant discovery with combined filters, sorting and pagination. |
+| `202612210001_desserts_and_drinks.sql` | Ten sample desserts, sweets and drinks (ids 23–32) with their menu categories. |
+| `202612220001_swiggy_connections.sql` | Encrypted Swiggy MCP token storage; RLS on with no client policies (service role only). |
 
 ## 🔐 Security and data handling
 
@@ -176,7 +249,10 @@ Run the project checks before submitting changes:
 npm run test
 npm run lint
 npm run build
+cd ml-service ; pytest
 ```
+
+The same checks run in GitHub Actions (`.github/workflows/ci.yml`).
 
 ## ⚠️ Current limitations
 
@@ -184,7 +260,7 @@ KuchKhaaye is a student-focused prototype, not a live commercial food-delivery s
 
 | Area | Current status |
 | --- | --- |
-| Restaurant and menu data | Five fictional sample restaurants and 22 illustrative menu items. |
+| Restaurant and menu data | Five fictional sample restaurants and 32 illustrative menu items. Desserts and drinks have no dish photo yet and show their restaurant's image. |
 | Discovery | Server-side filters, sorting and pagination in Supabase mode; local demo uses sample data. |
 | Images | Remote Unsplash URLs; partner image-upload tools are not implemented. |
 | Checkout | Simulated locally; Supabase mode creates server-priced orders. No payment is collected. |
@@ -196,6 +272,8 @@ KuchKhaaye is a student-focused prototype, not a live commercial food-delivery s
 | Hostel Hours | Uses menu tags and restaurant open status, not configured schedules or geospatial delivery-radius calculations. |
 | Mess Escape | Mess menus can be queried by campus and day; dedicated mess-manager tooling is not available. |
 | Spending | A spending tracker, not a financial or stored-value wallet. |
+| Swiggy live menu | Optional and read-only. Built from Swiggy's documentation and tested against a mock server only; needs your own Swiggy access, secrets and a first real connection to confirm tool names and inputs. |
+| ML service | Optional; trained on the 32 sample dishes. A dish added later is only recommended after it is added to the catalog **and** `foods_features.csv` and `python train.py` is re-run. |
 | Automated browser testing | End-to-end browser tests are not currently included. |
 
 In Supabase mode, Home loads paginated restaurant summaries. Menu-dependent screens load catalog data as needed. Restaurant fulfilment, courier dispatch, GPS, real inventory integrations and payment processing must not be assumed.
